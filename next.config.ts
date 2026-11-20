@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   images: {
+    unoptimized: true,
     /* Las fotos de producto viven en Cloudinary: next/image necesita el
        host declarado para poder optimizarlas. */
     remotePatterns: [
