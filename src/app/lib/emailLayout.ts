@@ -201,12 +201,13 @@ export function bloqueDestacado(titulo: string, contenido: string): string {
  * nuevo: el comprador que abre el mail de "listo para retirar" tiene que leer
  * lo mismo que leyo en el primero.
  */
-function etiquetaDescuento({ subtotal, descuento }: DesgloseDeMail): string {
+function etiquetaDescuento({ subtotal, descuento, envio }: DesgloseDeMail): string {
   const porcentaje = subtotal > 0 ? Math.round((descuento / subtotal) * 100) : 0;
+  const alcance = envio && envio > 0 ? " en productos" : "";
 
   return porcentaje > 0
-    ? `Descuento por transferencia (${porcentaje}%)`
-    : "Descuento por transferencia";
+    ? `Descuento por transferencia (${porcentaje}%${alcance})`
+    : `Descuento por transferencia${alcance}`;
 }
 
 /**
@@ -254,11 +255,22 @@ export function detalleHtml({
         </tr>`
       : "";
 
+  const filaEnvio =
+    desglose.envio && desglose.envio > 0
+      ? `<tr>
+          <td style="${celdaResumen}color:${c.apagado};">Envío a domicilio</td>
+          <td style="${celdaResumen}text-align:right;color:${c.texto};">${escaparHtml(
+            formatearPesos(desglose.envio),
+          )}</td>
+        </tr>`
+      : "";
+
   return `<h2 style="margin:0 0 4px;font-family:${FUENTE_MAIL};font-size:12px;letter-spacing:.06em;font-weight:700;color:${c.apagado};">DETALLE</h2>
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">
         ${filasDelDetalle(items)}
         ${filaSubtotal}
         ${filaDescuento}
+        ${filaEnvio}
       </table>
       <p style="margin:12px 0 0;padding-top:12px;border-top:2px solid ${c.borde};font-family:${FUENTE_MAIL};font-size:18px;line-height:1.4;font-weight:700;color:${c.texto};text-align:right;">
         ${totalLabel}: ${escaparHtml(formatearPesos(desglose.total))}
@@ -285,6 +297,9 @@ export function detalleTexto({
             desglose.descuento,
           )}`,
         ]
+      : []),
+    ...(desglose.envio && desglose.envio > 0
+      ? [`  Envío a domicilio: ${formatearPesos(desglose.envio)}`]
       : []),
     `  ${totalLabel.toUpperCase()}: ${formatearPesos(desglose.total)}`,
   ];

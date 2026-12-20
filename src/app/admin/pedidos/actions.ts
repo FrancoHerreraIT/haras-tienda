@@ -52,9 +52,12 @@ import { notificarPedidoEntregado } from "@/app/lib/deliveredEmail";
 import { notificarPagoConfirmado } from "@/app/lib/paidEmail";
 import { notificarPedidoListo } from "@/app/lib/pickupEmail";
 import {
+  TRANSICIONES_ENVIO,
   TRANSICIONES_MANUALES,
   esEstadoCobrado,
   puedePasarA,
+  puedePasarEnvioA,
+  shippingStatusMeta,
   statusMeta,
 } from "@/components/admin/orderStatus";
 
@@ -244,6 +247,126 @@ export async function actualizarEstadoPedido(
       }
 
       revalidarPedidos();
+      return {};
+  }
+}
+
+const esDestinoEnvio = (valor: unknown): valor is string =>
+  typeof valor === "string" &&
+  Object.prototype.hasOwnProperty.call(TRANSICIONES_ENVIO, valor);
+
+/**
+ * Actualiza el estado logístico (`shippingStatus`) de un pedido con envío a
+ * domicilio, sin tocar el estado de pago (`status`).
+ */
+export async function actualizarEstadoEnvio(
+  orderId: string,
+  nuevoEstadoEnvio: string,
+): Promise<ActionResult> {
+  const session = await requireAdmin();
+
+  if (typeof orderId !== "string" || orderId.trim() === "") {
+    return { error: "Pedido inválido." };
+  }
+
+  if (!esDestinoEnvio(nuevoEstadoEnvio)) {
+    return { error: "Ese estado de envío no es válido." };
+  }
+
+  const quien = session.user?.email
+    ? `El administrador (${session.user.email})`
+    : "El administrador";
+
+  type ResultadoEnvio =
+    | { tipo: "actualizado" }
+    | { tipo: "sin_cambios" }
+    | { tipo: "no_existe" }
+    | { tipo: "no_es_envio" }
+    | { tipo: "transicion_invalida"; actual: string }
+    | { tipo: "carrera" };
+
+  let resultado: ResultadoEnvio;
+
+  try {
+    resultado = await prisma.$transaction(async (tx): Promise<ResultadoEnvio> => {
+      const orden = await tx.order.findUnique({
+        where: { id: orderId },
+        select: {
+          status: true,
+          deliveryType: true,
+          shippingStatus: true,
+        },
+      });
+
+      if (!orden) return { tipo: "no_existe" };
+      if (orden.deliveryType !== "shipping") return { tipo: "no_es_envio" };
+
+      const estadoActual = orden.shippingStatus?.trim() || "pending";
+      if (estadoActual === nuevoEstadoEnvio) return { tipo: "sin_cambios" };
+
+      if (!puedePasarEnvioA(estadoActual, nuevoEstadoEnvio)) {
+        return { tipo: "transicion_invalida", actual: estadoActual };
+      }
+
+      const marcada = await tx.order.updateMany({
+        where: {
+          id: orderId,
+          deliveryType: "shipping",
+          shippingStatus: orden.shippingStatus,
+        },
+        data: { shippingStatus: nuevoEstadoEnvio },
+      });
+
+      if (marcada.count === 0) return { tipo: "carrera" };
+
+      let nota = `${quien} actualizó el envío a ${shippingStatusMeta(nuevoEstadoEnvio).label}.`;
+
+      if (nuevoEstadoEnvio === "cancelled") {
+        nota +=
+          " El dinero NO se devolvió automáticamente en Mercado Pago. Coordinar retiro por Homa Mall o devolución manual.";
+      }
+
+      await tx.orderStatusLog.create({
+        data: {
+          orderId,
+          status: orden.status,
+          notes: nota,
+        },
+      });
+
+      return { tipo: "actualizado" };
+    });
+  } catch (e) {
+    console.error("[admin pedidos] no se pudo actualizar el envío", {
+      orderId,
+      nuevoEstadoEnvio,
+      e,
+    });
+    return { error: "No se pudo actualizar el estado del envío. Intentá de nuevo." };
+  }
+
+  switch (resultado.tipo) {
+    case "no_existe":
+      return { error: "El pedido ya no existe." };
+    case "no_es_envio":
+      return { error: "Este pedido no corresponde a envío a domicilio." };
+    case "transicion_invalida":
+      revalidatePath("/admin/pedidos");
+      revalidatePath("/admin");
+      return {
+        error: `Un envío ${shippingStatusMeta(resultado.actual).label.toLowerCase()} no se puede pasar a ${shippingStatusMeta(nuevoEstadoEnvio).label.toLowerCase()}.`,
+      };
+    case "carrera":
+      revalidatePath("/admin/pedidos");
+      revalidatePath("/admin");
+      return {
+        error:
+          "El estado del envío cambió mientras lo actualizabas. Revisalo y probá de nuevo.",
+      };
+    case "sin_cambios":
+    case "actualizado":
+      revalidatePath("/admin/pedidos");
+      revalidatePath("/admin");
       return {};
   }
 }

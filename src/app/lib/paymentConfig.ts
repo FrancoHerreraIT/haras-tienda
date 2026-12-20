@@ -53,39 +53,35 @@ export type PaymentMethod =
  */
 export const DESCUENTO_TRANSFERENCIA = 10;
 
-/** Un pedido con el descuento ya repartido, todo en centavos enteros. */
+/** Un pedido con descuento y envío repartidos, todo en centavos enteros. */
 export interface DesgloseTotal {
   subtotalCents: number;
   descuentoCents: number;
+  shippingCostCents: number;
   totalCents: number;
 }
 
 /**
- * Reparte el subtotal en descuento + total segun el metodo de pago.
+ * Reparte el subtotal en descuento + envío + total según el método de pago.
+ *
+ * El descuento por transferencia aplica **únicamente** sobre el subtotal de
+ * los productos, nunca sobre el costo de envío:
+ * `total = (subtotal - descuento) + shippingCost`.
  *
  * Trabaja en centavos enteros y **calcula el descuento, no el total**:
- * `total = subtotal - descuento` en vez de `total = subtotal * 0.90`. Los dos
- * dan casi siempre lo mismo, pero no siempre. Con un subtotal de 1005
- * centavos, redondear el 90% da 905 y redondear el 10% da 101 -> 904: por el
- * primer camino el resumen de compra mostraria un descuento de $1,00 y un
- * total que no cierra con la resta. Calculando el descuento, la identidad
- * `subtotal - descuento === total` vale siempre, que es lo que el cliente
- * verifica con la calculadora del telefono y lo que tiene que cerrar entre la
- * pantalla, el mail y lo que se guarda en la base.
- *
- * La misma funcion corre en el navegador (resumen del checkout) y en el
- * servidor (Server Action que crea la orden). El numero de la pantalla y el
- * que se cobra salen del mismo lugar a proposito: el servidor no confia en el
- * del navegador, lo recalcula, pero si divergieran el cliente veria un precio
- * y pagaria otro.
+ * `subtotal - descuento === totalProductos` vale siempre, que es lo que el
+ * cliente verifica con la calculadora del teléfono y lo que tiene que cerrar
+ * entre la pantalla, el mail y lo que se guarda en la base.
  */
 export function desglosarTotal(
   subtotalCents: number,
   metodo: PaymentMethod,
+  shippingCostCents = 0,
 ): DesgloseTotal {
   /* El subtotal sale de sumar centavos enteros, pero llega de un carrito en
      pesos con decimales: se normaliza antes de repartir. */
   const subtotal = Math.max(0, Math.round(subtotalCents));
+  const envio = Math.max(0, Math.round(shippingCostCents));
 
   const descuentoCents =
     metodo === METODO_TRANSFERENCIA
@@ -95,7 +91,8 @@ export function desglosarTotal(
   return {
     subtotalCents: subtotal,
     descuentoCents,
-    totalCents: subtotal - descuentoCents,
+    shippingCostCents: envio,
+    totalCents: subtotal - descuentoCents + envio,
   };
 }
 

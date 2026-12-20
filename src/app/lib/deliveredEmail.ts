@@ -49,7 +49,12 @@ export interface DatosMailPedidoEntregado {
   customerName: string;
   /** Lo que se cobro, con el descuento aplicado. Va como constancia. */
   total: number;
+  deliveryType?: string;
   pickupBranch: string | null;
+  shippingZone?: string | null;
+  shippingAddress?: string | null;
+  shippingFloorApt?: string | null;
+  shippingCost?: number;
   items: LineaDeMail[];
 }
 
@@ -58,18 +63,30 @@ const ROTULO_TOTAL = "Total pagado";
 
 export function armarMailPedidoEntregado(datos: DatosMailPedidoEntregado) {
   const numero = numeroDePedido(datos.orderId);
+  const esEnvio = datos.deliveryType === "shipping";
+  const envio = datos.shippingCost ?? 0;
   const sucursal = nombreSucursal(datos.pickupBranch);
+  const direccionCompleta = [
+    datos.shippingZone,
+    [
+      datos.shippingAddress,
+      datos.shippingFloorApt ? `(${datos.shippingFloorApt})` : null,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  ]
+    .filter(Boolean)
+    .join(" — ");
   const c = COLORES_MAIL;
 
-  /* Igual que en los otros dos: de la orden guardada solo sale el total, el
-     subtotal se rearma sumando las lineas y el descuento es la diferencia.
-     Este es el mail que el comprador archiva, asi que el desglose importa. */
-  const desglose = desgloseDelPedido(datos.items, datos.total);
+  const desglose = desgloseDelPedido(datos.items, datos.total, envio);
 
   const text = [
     `Hola ${datos.customerName},`,
     "",
-    `Confirmamos que retiraste tu pedido #${numero} por ${sucursal}. ¡Gracias por elegirnos!`,
+    esEnvio
+      ? `Confirmamos que entregamos tu pedido #${numero} en ${direccionCompleta}. ¡Gracias por elegirnos!`
+      : `Confirmamos que retiraste tu pedido #${numero} por ${sucursal}. ¡Gracias por elegirnos!`,
     "",
     ...detalleTexto({ items: datos.items, desglose, totalLabel: ROTULO_TOTAL }),
     "",
@@ -82,11 +99,16 @@ export function armarMailPedidoEntregado(datos: DatosMailPedidoEntregado) {
 
   const html = envolverMail({
     titulo: "¡Gracias por tu compra!",
-    intro: `Hola ${escaparHtml(datos.customerName)}, confirmamos que retiraste tu pedido
+    intro: esEnvio
+      ? `Hola ${escaparHtml(datos.customerName)}, confirmamos que entregamos tu pedido
+                  <strong>#${numero}</strong>. Gracias por elegirnos.`
+      : `Hola ${escaparHtml(datos.customerName)}, confirmamos que retiraste tu pedido
                   <strong>#${numero}</strong>. Gracias por elegirnos.`,
     contenido: `${bloqueDestacado(
-      "RETIRADO EN",
-      `<p style="margin:0;font-family:${FUENTE_MAIL};font-size:15px;line-height:1.6;color:${c.texto};">${escaparHtml(sucursal)}</p>
+      esEnvio ? "ENTREGADO EN" : "RETIRADO EN",
+      `<p style="margin:0;font-family:${FUENTE_MAIL};font-size:15px;line-height:1.6;color:${c.texto};">${escaparHtml(
+        esEnvio ? direccionCompleta : sucursal,
+      )}</p>
           <p style="margin:8px 0 0;font-family:${FUENTE_MAIL};font-size:14px;line-height:1.6;color:${c.secundario};">
             Guardá este mail: es la constancia de tu compra.
           </p>`,
@@ -139,6 +161,11 @@ export async function notificarPedidoEntregado(
         customerEmail: true,
         totalAmount: true,
         pickupBranch: true,
+        deliveryType: true,
+        shippingZone: true,
+        shippingAddress: true,
+        shippingFloorApt: true,
+        shippingCost: true,
         items: {
           select: {
             quantity: true,
@@ -160,7 +187,12 @@ export async function notificarPedidoEntregado(
       orderId: orden.id,
       customerName: orden.customerName,
       total: Number(orden.totalAmount),
+      deliveryType: orden.deliveryType,
       pickupBranch: orden.pickupBranch,
+      shippingZone: orden.shippingZone,
+      shippingAddress: orden.shippingAddress,
+      shippingFloorApt: orden.shippingFloorApt,
+      shippingCost: Number(orden.shippingCost),
       items: orden.items.map((item) => ({
         title: item.product.title,
         quantity: item.quantity,

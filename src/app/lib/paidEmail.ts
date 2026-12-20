@@ -51,9 +51,16 @@ import { ESTADO_PAGADO } from "@/app/lib/orders";
 export interface DatosMailPagoConfirmado {
   orderId: string;
   customerName: string;
-  /** Lo que efectivamente se cobro, con el descuento ya aplicado. */
+  /** Lo que efectivamente se cobro, con el descuento aplicado solo a productos. */
   total: number;
+  deliveryType?: string;
   pickupBranch: string | null;
+  shippingZone?: string | null;
+  shippingAddress?: string | null;
+  shippingFloorApt?: string | null;
+  shippingNotes?: string | null;
+  shippingTimeWindow?: string | null;
+  shippingCost?: number;
   items: LineaDeMail[];
 }
 
@@ -62,14 +69,23 @@ const ROTULO_TOTAL = "Total pagado";
 
 export function armarMailPagoConfirmado(datos: DatosMailPagoConfirmado) {
   const numero = numeroDePedido(datos.orderId);
+  const esEnvio = datos.deliveryType === "shipping";
+  const envio = datos.shippingCost ?? 0;
   const sucursal = nombreSucursal(datos.pickupBranch);
+  const direccionCompleta = [
+    datos.shippingZone,
+    [
+      datos.shippingAddress,
+      datos.shippingFloorApt ? `(${datos.shippingFloorApt})` : null,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  ]
+    .filter(Boolean)
+    .join(" — ");
   const c = COLORES_MAIL;
 
-  /* De la orden guardada solo sale el total: el subtotal se rearma sumando las
-     lineas y el descuento es la diferencia. Sin esto, el que pago por
-     transferencia veria aca un total mas bajo que el que sumo en el carrito y
-     sin la linea que lo explica — el descuento se lee como un cobro mal hecho. */
-  const desglose = desgloseDelPedido(datos.items, datos.total);
+  const desglose = desgloseDelPedido(datos.items, datos.total, envio);
 
   const text = [
     `Hola ${datos.customerName},`,
@@ -78,8 +94,19 @@ export function armarMailPagoConfirmado(datos: DatosMailPagoConfirmado) {
     "",
     ...detalleTexto({ items: datos.items, desglose, totalLabel: ROTULO_TOTAL }),
     "",
-    `RETIRO: ${sucursal}`,
-    "Te avisamos por este mismo mail cuando esté listo para retirar. Para retirar tu pedido, presentá tu DNI.",
+    ...(esEnvio
+      ? [
+          `ENVÍO A DOMICILIO: ${direccionCompleta}`,
+          ...(datos.shippingTimeWindow
+            ? [`Franja horaria: ${datos.shippingTimeWindow}`]
+            : []),
+          ...(datos.shippingNotes ? [`Referencias: ${datos.shippingNotes}`] : []),
+          "Te avisamos cuando el pedido salga en camino.",
+        ]
+      : [
+          `RETIRO: ${sucursal}`,
+          "Te avisamos por este mismo mail cuando esté listo para retirar. Para retirar tu pedido, presentá tu DNI.",
+        ]),
     "",
     `¿Alguna duda? Escribinos a ${STORE_CONTACT.email} o por WhatsApp al ${STORE_CONTACT.whatsapp.display}.`,
     "",
@@ -99,14 +126,34 @@ export function armarMailPagoConfirmado(datos: DatosMailPagoConfirmado) {
     })}
 
                 <div style="margin-top:28px;">
-                  ${bloqueDestacado(
-                    "RETIRÁS EN",
-                    `<p style="margin:0;font-family:${FUENTE_MAIL};font-size:15px;line-height:1.6;color:${c.texto};">${escaparHtml(sucursal)}</p>
+                  ${
+                    esEnvio
+                      ? bloqueDestacado(
+                          "ENVÍO A DOMICILIO",
+                          `<p style="margin:0;font-family:${FUENTE_MAIL};font-size:15px;line-height:1.6;color:${c.texto};">${escaparHtml(direccionCompleta)}</p>
+          ${
+            datos.shippingTimeWindow
+              ? `<p style="margin:4px 0 0;font-family:${FUENTE_MAIL};font-size:14px;line-height:1.6;color:${c.secundario};">Franja horaria: ${escaparHtml(datos.shippingTimeWindow)}</p>`
+              : ""
+          }
+          ${
+            datos.shippingNotes
+              ? `<p style="margin:4px 0 0;font-family:${FUENTE_MAIL};font-size:14px;line-height:1.6;color:${c.secundario};">Referencias: ${escaparHtml(datos.shippingNotes)}</p>`
+              : ""
+          }
+          <p style="margin:8px 0 0;font-family:${FUENTE_MAIL};font-size:14px;line-height:1.6;color:${c.secundario};">
+            Te avisamos cuando el pedido salga en camino hacia tu domicilio.
+          </p>`,
+                        )
+                      : bloqueDestacado(
+                          "RETIRÁS EN",
+                          `<p style="margin:0;font-family:${FUENTE_MAIL};font-size:15px;line-height:1.6;color:${c.texto};">${escaparHtml(sucursal)}</p>
           <p style="margin:8px 0 0;font-family:${FUENTE_MAIL};font-size:14px;line-height:1.6;color:${c.secundario};">
             Te avisamos por este mismo mail cuando esté listo para retirar.
             Para retirar tu pedido, presentá tu <strong>DNI</strong>.
           </p>`,
-                  )}
+                        )
+                  }
                 </div>
 
                 <p style="${parrafo}padding-top:16px;border-top:1px solid ${c.borde};">
@@ -145,6 +192,13 @@ export async function notificarPagoConfirmado(orderId: string): Promise<boolean>
         customerEmail: true,
         totalAmount: true,
         pickupBranch: true,
+        deliveryType: true,
+        shippingZone: true,
+        shippingAddress: true,
+        shippingFloorApt: true,
+        shippingNotes: true,
+        shippingTimeWindow: true,
+        shippingCost: true,
         items: {
           select: {
             quantity: true,
@@ -164,7 +218,14 @@ export async function notificarPagoConfirmado(orderId: string): Promise<boolean>
       orderId: orden.id,
       customerName: orden.customerName,
       total: Number(orden.totalAmount),
+      deliveryType: orden.deliveryType,
       pickupBranch: orden.pickupBranch,
+      shippingZone: orden.shippingZone,
+      shippingAddress: orden.shippingAddress,
+      shippingFloorApt: orden.shippingFloorApt,
+      shippingNotes: orden.shippingNotes,
+      shippingTimeWindow: orden.shippingTimeWindow,
+      shippingCost: Number(orden.shippingCost),
       items: orden.items.map((item) => ({
         title: item.product.title,
         quantity: item.quantity,

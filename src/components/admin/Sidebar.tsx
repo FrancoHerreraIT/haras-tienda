@@ -10,6 +10,7 @@ import {
   ShoppingBag,
   Store,
   Tags,
+  Truck,
 } from "lucide-react";
 
 import { logoutAction } from "@/app/admin/actions";
@@ -25,6 +26,7 @@ const navItems = [
   { label: "Productos", href: "/admin/productos", icon: Package },
   { label: "Categorías", href: "/admin/categorias", icon: Tags },
   { label: "Pedidos", href: "/admin/pedidos", icon: ShoppingBag },
+  { label: "Envíos", href: "/admin/envios", icon: Truck },
 ] as const;
 
 type SidebarProps = {
@@ -140,9 +142,9 @@ export default function Sidebar({ userName, userEmail }: SidebarProps) {
         </form>
         </div>
       </div>
-      {/* Cuatro columnas iguales, con el icono arriba del texto: asi entra
-          en 320px sin scroll horizontal y ninguna seccion queda cortada. */}
-      <nav className="grid grid-cols-4 border-t border-white/5">
+      {/* Cinco columnas iguales, con el icono arriba del texto: asi entra
+          en pantallas chicas sin scroll horizontal y ninguna seccion queda cortada. */}
+      <nav className="grid grid-cols-5 border-t border-white/5">
         {navItems.map(({ label, href, icon: Icon }) => {
           const isActive =
             href === "/admin" ? pathname === href : pathname.startsWith(href);

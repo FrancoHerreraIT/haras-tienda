@@ -45,9 +45,16 @@ export interface DatosMailListoParaRetirar {
   customerName: string;
   /** Lo que ya se cobro, con el descuento aplicado. Va como constancia. */
   total: number;
+  deliveryType?: string;
   pickupBranch: string | null;
   /** Quien pasa a buscarlo, si el checkout cargo a otra persona. */
   pickupName: string | null;
+  shippingZone?: string | null;
+  shippingAddress?: string | null;
+  shippingFloorApt?: string | null;
+  shippingNotes?: string | null;
+  shippingTimeWindow?: string | null;
+  shippingCost?: number;
   items: LineaDeMail[];
 }
 
@@ -56,49 +63,84 @@ const ROTULO_TOTAL = "Total pagado";
 
 export function armarMailListoParaRetirar(datos: DatosMailListoParaRetirar) {
   const numero = numeroDePedido(datos.orderId);
+  const esEnvio = datos.deliveryType === "shipping";
+  const envio = datos.shippingCost ?? 0;
   const sucursal = nombreSucursal(datos.pickupBranch);
+  const direccionCompleta = [
+    datos.shippingZone,
+    [
+      datos.shippingAddress,
+      datos.shippingFloorApt ? `(${datos.shippingFloorApt})` : null,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  ]
+    .filter(Boolean)
+    .join(" — ");
   const c = COLORES_MAIL;
 
-  /* Igual que en paidEmail: de la orden guardada solo sale el total, el
-     subtotal se rearma sumando las lineas y el descuento es la diferencia. */
-  const desglose = desgloseDelPedido(datos.items, datos.total);
+  const desglose = desgloseDelPedido(datos.items, datos.total, envio);
 
-  /* El horario solo existe si el id sigue siendo una de nuestras sucursales;
-     para un pedido viejo con un id que ya no esta, se omite la linea en vez
-     de inventar un horario. */
   const horario = buscarSucursal(datos.pickupBranch)?.horario ?? null;
-
-  /* El que retira puede no ser el comprador (una empresa que manda a alguien,
-     un regalo): si el checkout cargo un nombre, se lo nombra para que en el
-     mostrador sepan a quien esperar. */
   const retira = datos.pickupName?.trim() || null;
 
   const text = [
     `Hola ${datos.customerName},`,
     "",
-    `¡Tu pedido #${numero} ya está listo! Podés pasar a buscarlo por la sucursal que elegiste.`,
+    esEnvio
+      ? `¡Tu pedido #${numero} ya está preparado para enviar!`
+      : `¡Tu pedido #${numero} ya está listo! Podés pasar a buscarlo por la sucursal que elegiste.`,
     "",
-    `RETIRÁS EN: ${sucursal}`,
-    ...(horario ? [`Horarios: ${horario}`] : []),
-    "",
-    "QUÉ LLEVAR",
-    "  - Tu DNI",
-    ...(retira ? [`  - Lo puede retirar ${retira} con su documento.`] : []),
+    ...(esEnvio
+      ? [
+          `ENVÍO A DOMICILIO: ${direccionCompleta}`,
+          ...(datos.shippingTimeWindow
+            ? [`Franja horaria: ${datos.shippingTimeWindow}`]
+            : []),
+          ...(datos.shippingNotes ? [`Referencias: ${datos.shippingNotes}`] : []),
+        ]
+      : [
+          `RETIRÁS EN: ${sucursal}`,
+          ...(horario ? [`Horarios: ${horario}`] : []),
+          "",
+          "QUÉ LLEVAR",
+          "  - Tu DNI",
+          ...(retira ? [`  - Lo puede retirar ${retira} con su documento.`] : []),
+        ]),
     "",
     ...detalleTexto({ items: datos.items, desglose, totalLabel: ROTULO_TOTAL }),
     "",
-    `¿No podés pasar estos días? Escribinos a ${STORE_CONTACT.email} o por WhatsApp al ${STORE_CONTACT.whatsapp.display} y lo coordinamos.`,
+    `¿Alguna duda? Escribinos a ${STORE_CONTACT.email} o por WhatsApp al ${STORE_CONTACT.whatsapp.display} y lo coordinamos.`,
     "",
     ...FIRMA_TEXTO,
   ].join("\n");
 
   const html = envolverMail({
     titulo: "¡Tu pedido está listo!",
-    intro: `Hola ${escaparHtml(datos.customerName)}, tu pedido <strong>#${numero}</strong>
+    intro: esEnvio
+      ? `Hola ${escaparHtml(datos.customerName)}, tu pedido <strong>#${numero}</strong>
+                  ya está preparado para ser enviado a tu domicilio.`
+      : `Hola ${escaparHtml(datos.customerName)}, tu pedido <strong>#${numero}</strong>
                   ya está preparado. Pasá a buscarlo por la sucursal que elegiste.`,
-    contenido: `${bloqueDestacado(
-      "RETIRÁS EN",
-      `<p style="margin:0;font-family:${FUENTE_MAIL};font-size:15px;line-height:1.6;color:${c.texto};">${escaparHtml(sucursal)}</p>
+    contenido: `${
+      esEnvio
+        ? bloqueDestacado(
+            "ENVÍO A DOMICILIO",
+            `<p style="margin:0;font-family:${FUENTE_MAIL};font-size:15px;line-height:1.6;color:${c.texto};">${escaparHtml(direccionCompleta)}</p>
+          ${
+            datos.shippingTimeWindow
+              ? `<p style="margin:4px 0 0;font-family:${FUENTE_MAIL};font-size:14px;line-height:1.6;color:${c.secundario};">Franja horaria: ${escaparHtml(datos.shippingTimeWindow)}</p>`
+              : ""
+          }
+          ${
+            datos.shippingNotes
+              ? `<p style="margin:4px 0 0;font-family:${FUENTE_MAIL};font-size:14px;line-height:1.6;color:${c.secundario};">Referencias: ${escaparHtml(datos.shippingNotes)}</p>`
+              : ""
+          }`,
+          )
+        : bloqueDestacado(
+            "RETIRÁS EN",
+            `<p style="margin:0;font-family:${FUENTE_MAIL};font-size:15px;line-height:1.6;color:${c.texto};">${escaparHtml(sucursal)}</p>
           ${
             horario
               ? `<p style="margin:4px 0 0;font-family:${FUENTE_MAIL};font-size:14px;line-height:1.6;color:${c.secundario};">${escaparHtml(horario)}</p>`
@@ -111,7 +153,8 @@ export function armarMailListoParaRetirar(datos: DatosMailListoParaRetirar) {
                 : ""
             }
           </p>`,
-    )}
+          )
+    }
 
                 <div style="margin-top:28px;">
                   ${detalleHtml({
@@ -122,16 +165,17 @@ export function armarMailListoParaRetirar(datos: DatosMailListoParaRetirar) {
                 </div>
 
                 <p style="margin:20px 0 0;padding-top:16px;border-top:1px solid ${c.borde};font-family:${FUENTE_MAIL};font-size:14px;line-height:1.6;color:${c.secundario};">
-                  ¿No podés pasar estos días? Escribinos a
+                  ¿Necesitás coordinar? Escribinos a
                   <a href="mailto:${STORE_CONTACT.email}" style="color:${c.marca};">${escaparHtml(STORE_CONTACT.email)}</a>
                   o por WhatsApp al
-                  <a href="${STORE_CONTACT.whatsapp.url}" style="color:${c.marca};">${escaparHtml(STORE_CONTACT.whatsapp.display)}</a>
-                  y lo coordinamos.
+                  <a href="${STORE_CONTACT.whatsapp.url}" style="color:${c.marca};">${escaparHtml(STORE_CONTACT.whatsapp.display)}</a>.
                 </p>`,
   });
 
   return {
-    subject: `¡Tu pedido #${numero} está listo para retirar!`,
+    subject: esEnvio
+      ? `¡Tu pedido #${numero} está listo para enviar!`
+      : `¡Tu pedido #${numero} está listo para retirar!`,
     text,
     html,
   };
@@ -160,6 +204,13 @@ export async function notificarPedidoListo(orderId: string): Promise<boolean> {
         pickupBranch: true,
         pickupFirstName: true,
         pickupLastName: true,
+        deliveryType: true,
+        shippingZone: true,
+        shippingAddress: true,
+        shippingFloorApt: true,
+        shippingNotes: true,
+        shippingTimeWindow: true,
+        shippingCost: true,
         items: {
           select: {
             quantity: true,
@@ -185,8 +236,15 @@ export async function notificarPedidoListo(orderId: string): Promise<boolean> {
       orderId: orden.id,
       customerName: orden.customerName,
       total: Number(orden.totalAmount),
+      deliveryType: orden.deliveryType,
       pickupBranch: orden.pickupBranch,
       pickupName,
+      shippingZone: orden.shippingZone,
+      shippingAddress: orden.shippingAddress,
+      shippingFloorApt: orden.shippingFloorApt,
+      shippingNotes: orden.shippingNotes,
+      shippingTimeWindow: orden.shippingTimeWindow,
+      shippingCost: Number(orden.shippingCost),
       items: orden.items.map((item) => ({
         title: item.product.title,
         quantity: item.quantity,

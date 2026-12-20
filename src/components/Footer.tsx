@@ -56,6 +56,11 @@ export default function Footer() {
                       {s.nombre}
                     </p>
                     <p className="text-sm text-stone-400 mt-1">{s.direccion}</p>
+                    {!s.retiroHabilitado && (
+                      <p className="text-sm text-stone-400/90 mt-1">
+                        Solo atención presencial – Sin retiro de compras web
+                      </p>
+                    )}
                   </div>
                 </li>
               ))}

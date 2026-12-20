@@ -105,12 +105,44 @@ model Order {
 
   /// Como eligio pagar: "mercadopago" o "transferencia" (PaymentMethod).
   paymentMethod   String           @default("mercadopago")
+
+  /// Modalidad de entrega: "pickup" (retiro en sucursal) o "shipping" (envio a domicilio).
+  deliveryType       String  @default("pickup")
+  /// Foto historica del nombre de la zona elegida por el cliente.
+  shippingZone       String?
+  shippingAddress    String?
+  shippingFloorApt   String?
+  /// Referencias de entrega (ej. porton negro, timbre, etc.).
+  shippingNotes      String?
+  /// Franja horaria preferida para recibir el pedido.
+  shippingTimeWindow String?
+  /// Foto historica del costo de envio cobrado en esta orden.
+  shippingCost       Decimal @default(0) @db.Decimal(10, 2)
+  /// Estado logistico separado de `status` (pago): "pending", "in_transit", "delivered", "cancelled".
+  shippingStatus     String?
   
   createdAt       DateTime         @default(now())
   updatedAt       DateTime         @updatedAt 
   
   items           OrderItem[]      
   statusLogs      OrderStatusLog[] 
+}
+
+/// Configuracion global de la tienda (fila unica con id = 1), gestionada desde el panel admin.
+model StoreSettings {
+  id           Int      @id @default(1)
+  shippingCost Decimal  @default(5000) @db.Decimal(10, 2)
+  updatedAt    DateTime @updatedAt
+}
+
+/// Zonas de reparto habilitadas para envios a domicilio.
+model ShippingZone {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  active    Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model OrderItem {

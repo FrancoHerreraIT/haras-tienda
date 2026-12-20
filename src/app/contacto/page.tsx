@@ -253,13 +253,19 @@ export default async function ContactoPage() {
                     <Clock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
                     {sucursal.horario}
                   </p>
+                  {!sucursal.retiroHabilitado && (
+                    <p className="mt-2 text-sm leading-relaxed text-stone-500">
+                      Solo atención presencial – Sin retiro de compras web
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>
 
             <p className="mt-4 text-sm leading-relaxed text-stone-500">
-              No hacemos envíos a domicilio: los pedidos se retiran por
-              cualquiera de las dos sucursales.
+              Realizamos envíos a domicilio en zonas habilitadas (podés
+              consultar cobertura y costo en el checkout) o retiro sin cargo
+              únicamente por nuestra sucursal Homa Mall.
             </p>
           </section>
         </div>

@@ -181,6 +181,9 @@ async function acreditarPedido(
 ): Promise<ResultadoAcreditacion> {
   try {
     return await prisma.$transaction(async (tx) => {
+      /* Solo se actualiza `status` (pago) y datos de contacto faltantes: nunca
+         se toca ni se reactiva `shippingStatus` (si el envío ya se canceló,
+         sigue cancelado). */
       const marcada = await tx.order.updateMany({
         where: { id: orden.id, status: { notIn: [...ESTADOS_COBRADOS] } },
         data: {

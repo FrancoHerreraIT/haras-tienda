@@ -17,6 +17,8 @@ export interface PickupBranch {
   direccion: string;
   /** Se muestra abajo del nombre en el selector del checkout. */
   horario: string;
+  /** Si esta sucursal acepta retiro de compras web. */
+  retiroHabilitado: boolean;
 }
 
 export const PICKUP_BRANCHES = [
@@ -25,21 +27,40 @@ export const PICKUP_BRANCHES = [
     nombre: "Centro",
     direccion: "Duarte Quirós 591",
     horario: "Lunes a sábados de 10:30 a 13:30 h",
+    retiroHabilitado: false,
   },
   {
     id: "homa-mall",
     nombre: "Homa Mall",
     direccion: "Ruta C45 · Km 1 · Local 2",
     horario: "Lunes a sábados de 12:00 a 20:00 h",
+    retiroHabilitado: true,
   },
 ] as const satisfies readonly PickupBranch[];
 
 export type PickupBranchId = (typeof PICKUP_BRANCHES)[number]["id"];
 
+/** Sucursales habilitadas para retirar compras web en el checkout. */
+export const PICKUP_ENABLED_BRANCHES: readonly PickupBranch[] =
+  PICKUP_BRANCHES.filter((sucursal) => sucursal.retiroHabilitado);
+
 /** La sucursal con ese id, o null si el valor no es uno de los nuestros. */
 export function buscarSucursal(id: string | null | undefined): PickupBranch | null {
   if (typeof id !== "string") return null;
   return PICKUP_BRANCHES.find((sucursal) => sucursal.id === id.trim()) ?? null;
+}
+
+/**
+ * La sucursal con ese id solo si tiene retiro web habilitado.
+ * Se usa en el checkout y en el backend al crear nuevos pedidos.
+ */
+export function buscarSucursalHabilitada(
+  id: string | null | undefined,
+): PickupBranch | null {
+  if (typeof id !== "string") return null;
+  return (
+    PICKUP_ENABLED_BRANCHES.find((sucursal) => sucursal.id === id.trim()) ?? null
+  );
 }
 
 /**

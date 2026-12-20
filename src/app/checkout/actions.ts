@@ -37,6 +37,7 @@ import {
   ERROR_DEMASIADOS_PEDIDOS,
   parsearCliente,
   parsearLineas,
+  resolverEntrega,
   resolverLineas,
   superaLimiteDePedidos,
   totalEnCentavos,
@@ -48,7 +49,6 @@ import {
   METODO_TRANSFERENCIA,
   desglosarTotal,
 } from "@/app/lib/paymentConfig";
-import { nombreSucursal } from "@/app/lib/branches";
 import { enviarMail } from "@/app/lib/mail";
 import { formatearPesos } from "@/app/lib/orderEmail";
 import { armarMailTransferencia } from "@/app/lib/transferEmail";
@@ -96,11 +96,11 @@ export async function confirmarPedidoPorTransferencia(input: {
     return { ok: false, error: cliente.error };
   }
 
-  if (!cliente.sucursal) {
-    return {
-      ok: false,
-      error: "Elegí la sucursal donde vas a retirar el pedido.",
-    };
+  /* Verifica sucursal habilitada (pickup) o zona activa + costo real (shipping). */
+  const entrega = await resolverEntrega(cliente);
+
+  if (!entrega.ok) {
+    return { ok: false, error: entrega.error };
   }
 
   /* Este flujo manda un mail al email que escribio el comprador: sin tope,
@@ -114,16 +114,15 @@ export async function confirmarPedidoPorTransferencia(input: {
     return { ok: false, error: ERROR_DEMASIADOS_PEDIDOS };
   }
 
-  /* El descuento se aplica aca y no se lee del navegador: el resumen del
-     checkout muestra el mismo numero, pero lo que se guarda sale de recalcular
-     contra los precios de la base con la misma funcion (lib/paymentConfig).
-     Este flujo es siempre transferencia, asi que siempre lleva descuento; se
-     pasa METODO_TRANSFERENCIA explicito igual, para que la regla quede en un
-     solo lugar y no repetida como un `* 0.9` suelto. */
-  const { subtotalCents, descuentoCents, totalCents } = desglosarTotal(
-    totalEnCentavos(lineas),
-    METODO_TRANSFERENCIA,
-  );
+  /* El descuento por transferencia aplica ÚNICAMENTE sobre el subtotal de
+     los productos, nunca sobre el shippingCost:
+     total = (subtotal - descuento) + shippingCost. */
+  const { subtotalCents, descuentoCents, shippingCostCents, totalCents } =
+    desglosarTotal(
+      totalEnCentavos(lineas),
+      METODO_TRANSFERENCIA,
+      entrega.shippingCostCents,
+    );
 
   let orden: { id: string };
 
@@ -131,21 +130,15 @@ export async function confirmarPedidoPorTransferencia(input: {
     orden = await prisma.order.create({
       data: {
         ...cliente.orden,
+        ...entrega.shippingData,
         status: ESTADO_PENDIENTE,
         paymentMethod: METODO_TRANSFERENCIA,
-        /* El total ya viene con el descuento aplicado. Decimal se pasa como
-           string para no meter un float en el medio. */
+        /* El total ya viene con el descuento aplicado solo a productos y el envío sumado. */
         totalAmount: (totalCents / 100).toFixed(2),
         items: {
           create: lineas.map((linea) => ({
             productId: linea.productId,
             quantity: linea.quantity,
-            /* Congela el precio de lista del momento de la compra. El
-               descuento NO se prorratea entre las lineas: es del pedido, y
-               repartirlo dejaria precios unitarios que no coinciden con
-               ningun precio publicado. Por eso la suma de los items es mayor
-               que `totalAmount` en los pedidos por transferencia — el log de
-               abajo deja escrita la diferencia para el que mire el panel. */
             priceAtPurchase: (linea.unitPriceCents / 100).toFixed(2),
           })),
         },
@@ -154,11 +147,14 @@ export async function confirmarPedidoPorTransferencia(input: {
             status: ESTADO_PENDIENTE,
             notes:
               "Pedido confirmado por transferencia, esperando el comprobante. " +
-              `Subtotal ${formatearPesos(subtotalCents / 100)}, ` +
-              `descuento por transferencia (${DESCUENTO_TRANSFERENCIA}%) ` +
-              `-${formatearPesos(descuentoCents / 100)}, ` +
-              `total a transferir ${formatearPesos(totalCents / 100)}. ` +
-              `Retira en: ${nombreSucursal(cliente.sucursal.id)}.`,
+              `Subtotal productos ${formatearPesos(subtotalCents / 100)}, ` +
+              `descuento por transferencia (${DESCUENTO_TRANSFERENCIA}% sobre productos) ` +
+              `-${formatearPesos(descuentoCents / 100)}` +
+              (shippingCostCents > 0
+                ? `, envío ${formatearPesos(shippingCostCents / 100)}`
+                : "") +
+              `, total a transferir ${formatearPesos(totalCents / 100)}. ` +
+              entrega.notaLog,
           },
         },
       },
@@ -186,8 +182,15 @@ export async function confirmarPedidoPorTransferencia(input: {
        descuento explicado, no dudar de si transfiere de mas o de menos. */
     subtotal: subtotalCents / 100,
     descuento: descuentoCents / 100,
+    shippingCost: shippingCostCents / 100,
     total: totalCents / 100,
-    pickupBranch: cliente.sucursal.id,
+    deliveryType: entrega.deliveryType,
+    pickupBranch: entrega.pickupBranch,
+    shippingZone: entrega.shippingData.shippingZone,
+    shippingAddress: entrega.shippingData.shippingAddress,
+    shippingFloorApt: entrega.shippingData.shippingFloorApt,
+    shippingNotes: entrega.shippingData.shippingNotes,
+    shippingTimeWindow: entrega.shippingData.shippingTimeWindow,
     items: lineas.map((linea) => ({
       title: linea.title,
       quantity: linea.quantity,

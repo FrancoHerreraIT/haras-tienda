@@ -14,7 +14,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Great_Vibes } from "next/font/google";
-import { Clock, Landmark, MapPin, MessageCircle } from "lucide-react";
+import { Clock, Landmark, MapPin, MessageCircle, Truck } from "lucide-react";
 
 import { prisma } from "@/app/lib/prisma";
 import {
@@ -75,6 +75,13 @@ export default async function TransferenciaConfirmadaPage({
       customerEmail: true,
       totalAmount: true,
       pickupBranch: true,
+      deliveryType: true,
+      shippingZone: true,
+      shippingAddress: true,
+      shippingFloorApt: true,
+      shippingNotes: true,
+      shippingTimeWindow: true,
+      shippingCost: true,
       paymentMethod: true,
     },
   });
@@ -87,6 +94,8 @@ export default async function TransferenciaConfirmadaPage({
 
   const numero = numeroDePedido(orden.id);
   const total = formatearPesos(Number(orden.totalAmount));
+  const esEnvio = orden.deliveryType === "shipping";
+  const envio = formatearPesos(Number(orden.shippingCost));
   const sucursal = buscarSucursal(orden.pickupBranch);
   const { comprobante } = BANK_TRANSFER;
 
@@ -163,9 +172,18 @@ export default async function TransferenciaConfirmadaPage({
                 que lo que el comprador sumo en el carrito: sin esta linea, el
                 numero se lee como un error y llama para preguntar. */}
             <p className="pt-1 text-right text-[12px] font-medium text-green-700">
-              Incluye el {DESCUENTO_TRANSFERENCIA}% de descuento por
-              transferencia
+              {esEnvio
+                ? `Incluye el ${DESCUENTO_TRANSFERENCIA}% de descuento por transferencia (solo sobre productos)`
+                : `Incluye el ${DESCUENTO_TRANSFERENCIA}% de descuento por transferencia`}
             </p>
+            {esEnvio && Number(orden.shippingCost) > 0 && (
+              <div className="flex items-baseline justify-between gap-4 border-t border-stone-100 pt-2">
+                <dt className="text-stone-500">Envío a domicilio incluido</dt>
+                <dd className="text-sm font-medium text-stone-700 tabular-nums">
+                  {envio}
+                </dd>
+              </div>
+            )}
           </dl>
 
           <div className="mt-6 rounded-xl border border-amber-800/25 bg-[#F7F5F0] p-5">
@@ -208,27 +226,66 @@ export default async function TransferenciaConfirmadaPage({
             </div>
           </div>
 
-          {sucursal && (
+          {esEnvio ? (
             <div className="mt-6 flex gap-3 rounded-xl border border-stone-200 p-5">
-              <MapPin
+              <Truck
                 className="mt-0.5 h-4 w-4 shrink-0 text-amber-800"
                 strokeWidth={1.75}
               />
               <div>
                 <p className="text-[11px] font-semibold tracking-wide text-stone-500">
-                  RETIRÁS EN
+                  ENVÍO A DOMICILIO
                 </p>
                 <p className="mt-1 text-[15px] leading-tight text-stone-900">
-                  {sucursal.nombre}
+                  {orden.shippingZone ?? "Zona confirmada"}
                 </p>
                 <p className="mt-1 text-sm text-stone-500">
-                  {sucursal.direccion} · {sucursal.horario}
+                  {[
+                    orden.shippingAddress,
+                    orden.shippingFloorApt ? `(${orden.shippingFloorApt})` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
                 </p>
+                {orden.shippingTimeWindow && (
+                  <p className="mt-1 text-xs text-stone-500">
+                    Franja horaria: {orden.shippingTimeWindow}
+                  </p>
+                )}
+                {orden.shippingNotes && (
+                  <p className="mt-1 text-xs text-stone-500">
+                    Referencias: {orden.shippingNotes}
+                  </p>
+                )}
                 <p className="mt-2 text-xs text-stone-400">
-                  Vas a poder retirarlo una vez confirmado el pago.
+                  Costo de envío: {envio}. Te avisamos por mail cuando
+                  confirmemos el pago y coordinemos el despacho.
                 </p>
               </div>
             </div>
+          ) : (
+            sucursal && (
+              <div className="mt-6 flex gap-3 rounded-xl border border-stone-200 p-5">
+                <MapPin
+                  className="mt-0.5 h-4 w-4 shrink-0 text-amber-800"
+                  strokeWidth={1.75}
+                />
+                <div>
+                  <p className="text-[11px] font-semibold tracking-wide text-stone-500">
+                    RETIRÁS EN
+                  </p>
+                  <p className="mt-1 text-[15px] leading-tight text-stone-900">
+                    {sucursal.nombre}
+                  </p>
+                  <p className="mt-1 text-sm text-stone-500">
+                    {sucursal.direccion} · {sucursal.horario}
+                  </p>
+                  <p className="mt-2 text-xs text-stone-400">
+                    Vas a poder retirarlo una vez confirmado el pago.
+                  </p>
+                </div>
+              </div>
+            )
           )}
 
           <div className="mt-8 text-center">

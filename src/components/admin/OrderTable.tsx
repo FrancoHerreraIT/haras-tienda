@@ -2,15 +2,18 @@
 
 import { useState } from "react";
 import {
+  AlertTriangle,
   Ban,
   Check,
   CircleDollarSign,
   MapPin,
   Mail,
+  MessageCircle,
   PackageCheck,
   Phone,
   Receipt,
   ShoppingBag,
+  Truck,
   UserCheck,
 } from "lucide-react";
 
@@ -21,7 +24,10 @@ import {
   PAYMENT_METHODS,
   type PaymentMethod,
 } from "@/app/lib/paymentConfig";
-import { actualizarEstadoPedido } from "@/app/admin/pedidos/actions";
+import {
+  actualizarEstadoEnvio,
+  actualizarEstadoPedido,
+} from "@/app/admin/pedidos/actions";
 
 import ConfirmDialog from "./ConfirmDialog";
 import Modal from "./Modal";
@@ -35,12 +41,17 @@ import {
   formatDate,
 } from "./ui";
 import {
+  FLUJO_DE_ENVIO,
   FLUJO_DE_ESTADOS,
   ORDER_STATUS,
+  SHIPPING_STATUS,
   esEstadoCobrado,
   puedePasarA,
+  puedePasarEnvioA,
+  shippingStatusMeta,
   statusMeta,
   type OrderStatus,
+  type ShippingStatus,
 } from "./orderStatus";
 import { contar } from "@/app/lib/plural";
 
@@ -74,8 +85,17 @@ export type OrderRow = {
   pickupDni: string | null;
   status: string;
   totalAmount: number;
-  /** Id de la sucursal donde retira; null en pedidos previos al retiro. */
+  /** Id de la sucursal donde retira; null en pedidos previos al retiro o con envío. */
   pickupBranch: string | null;
+  /** "pickup" | "shipping". */
+  deliveryType: string;
+  shippingZone: string | null;
+  shippingAddress: string | null;
+  shippingFloorApt: string | null;
+  shippingNotes: string | null;
+  shippingTimeWindow: string | null;
+  shippingCost: number;
+  shippingStatus: string | null;
   /** "mercadopago" | "transferencia". */
   paymentMethod: string;
   mpPreferenceId: string | null;
@@ -93,6 +113,31 @@ function StatusBadge({ status }: { status: string }) {
       {meta.label}
     </span>
   );
+}
+
+function ShippingStatusBadge({ status }: { status: string | null }) {
+  const meta = shippingStatusMeta(status);
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tracking-wide ${meta.className}`}
+    >
+      <Truck className="h-3 w-3 shrink-0" />
+      {meta.label}
+    </span>
+  );
+}
+
+/** Arma un enlace wa.me a partir del teléfono que cargó el cliente. */
+function whatsappUrl(phone: string): string | null {
+  let digits = phone.replace(/\D/g, "");
+  if (digits.length < 6) return null;
+  /* Números argentinos sin código de país (ej. 351 123 4567). */
+  if (digits.length === 10) {
+    digits = `549${digits}`;
+  } else if (digits.length === 11 && digits.startsWith("0")) {
+    digits = `549${digits.slice(1)}`;
+  }
+  return `https://wa.me/${digits}`;
 }
 
 /** "20123456786" -> "20-12345678-6"; un DNI queda con puntos. */
@@ -198,6 +243,38 @@ const ACCIONES_DE_ESTADO = {
 
 type AccionDeEstado = keyof typeof ACCIONES_DE_ESTADO;
 
+const ACCIONES_DE_ENVIO = {
+  in_transit: {
+    boton: "Marcar en camino",
+    icono: Truck,
+    className: btnPrimary,
+    titulo: "Despachar envío",
+    confirmar: "Sí, salió a reparto",
+    tono: "default",
+  },
+  delivered: {
+    boton: "Marcar como entregado",
+    icono: PackageCheck,
+    className: btnPrimary,
+    titulo: "Confirmar entrega a domicilio",
+    confirmar: "Sí, fue entregado",
+    tono: "default",
+  },
+  cancelled: {
+    boton: "Cancelar envío",
+    icono: Ban,
+    className: btnDanger,
+    titulo: "Cancelar envío",
+    confirmar: "Sí, cancelar envío",
+    tono: "danger",
+  },
+} as const satisfies Partial<Record<ShippingStatus, unknown>>;
+
+type AccionDeEnvio = keyof typeof ACCIONES_DE_ENVIO;
+
+const AVISO_ENVIO_CANCELADO =
+  "Envío cancelado. El dinero NO se devolvió automáticamente en Mercado Pago. Recordá escribirle al cliente para coordinar retiro por Homa Mall o hacer la devolución manual desde tu app de Mercado Pago.";
+
 /** El texto de confirmacion: lo que va a pasar con el stock, sin sorpresas. */
 function mensajeConfirmacion(accion: AccionDeEstado, pedido: OrderRow) {
   switch (accion) {
@@ -277,14 +354,24 @@ function PanelDeEstado({
   acciones: AccionDeEstado[];
   onAccion: (accion: AccionDeEstado) => void;
 }) {
+  const esEnvio = pedido.deliveryType === "shipping";
   const cancelado = pedido.status === "cancelled";
-  const pasoActual = FLUJO_DE_ESTADOS.indexOf(pedido.status as OrderStatus);
+  const pasos: readonly OrderStatus[] = esEnvio
+    ? ["pending", "paid"]
+    : FLUJO_DE_ESTADOS;
+  const pasoActual = esEnvio
+    ? pedido.status === "pending"
+      ? 0
+      : esEstadoCobrado(pedido.status)
+        ? 1
+        : -1
+    : FLUJO_DE_ESTADOS.indexOf(pedido.status as OrderStatus);
 
   return (
     <section className="rounded-xl border border-stone-200 bg-white p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-[11px] font-semibold tracking-wide text-stone-500">
-          Estado del pedido
+          {esEnvio ? "Estado de pago" : "Estado del pedido"}
         </h3>
         <p className="text-[11px] tracking-wide text-stone-400">
           Pago:{" "}
@@ -293,16 +380,18 @@ function PanelDeEstado({
         </p>
       </div>
 
-      {/* Linea de tiempo del retiro. Un cancelado no la recorre: se muestra
-          el aviso en su lugar. */}
       {cancelado ? (
         <p className="mt-3 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700">
           <Ban className="h-4 w-4 shrink-0" />
           Pedido cancelado. No admite más cambios.
         </p>
       ) : (
-        <ol className="mt-4 grid grid-cols-2 gap-x-3 gap-y-3 sm:grid-cols-4">
-          {FLUJO_DE_ESTADOS.map((estado, i) => {
+        <ol
+          className={`mt-4 grid gap-x-3 gap-y-3 ${
+            esEnvio ? "grid-cols-2 max-w-sm" : "grid-cols-2 sm:grid-cols-4"
+          }`}
+        >
+          {pasos.map((estado, i) => {
             const hecho = pasoActual >= 0 && i < pasoActual;
             const actual = i === pasoActual;
             return (
@@ -340,7 +429,9 @@ function PanelDeEstado({
       )}
 
       <p className="mt-3 text-xs text-stone-500">
-        {statusMeta(pedido.status).hint}
+        {esEnvio && esEstadoCobrado(pedido.status)
+          ? "Pago acreditado."
+          : statusMeta(pedido.status).hint}
       </p>
 
       {pedido.mpPreferenceId && (
@@ -349,8 +440,6 @@ function PanelDeEstado({
         </p>
       )}
 
-      {/* Solo los cambios que el servidor va a aceptar desde el estado
-          actual. */}
       {acciones.length > 0 ? (
         <div className="mt-4 flex flex-col gap-2 border-t border-stone-100 pt-4 sm:flex-row sm:flex-wrap">
           {acciones.map((destino) => {
@@ -382,6 +471,125 @@ function PanelDeEstado({
   );
 }
 
+function PanelDeEnvio({
+  pedido,
+  acciones,
+  onAccion,
+  mostrarAvisoCancelacion,
+}: {
+  pedido: OrderRow;
+  acciones: AccionDeEnvio[];
+  onAccion: (accion: AccionDeEnvio) => void;
+  mostrarAvisoCancelacion: boolean;
+}) {
+  const estadoEnvio = pedido.shippingStatus?.trim() || "pending";
+  const cancelado = estadoEnvio === "cancelled";
+  const pasoActual = FLUJO_DE_ENVIO.indexOf(estadoEnvio as ShippingStatus);
+
+  return (
+    <section className="rounded-xl border border-stone-200 bg-white p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-stone-500">
+          <Truck className="h-3.5 w-3.5 text-amber-800" />
+          Estado de envío
+        </h3>
+        <ShippingStatusBadge status={estadoEnvio} />
+      </div>
+
+      {cancelado ? (
+        <div
+          role="alert"
+          className="mt-3 flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-3 text-sm text-amber-950"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-800" />
+          <p className="leading-relaxed">{AVISO_ENVIO_CANCELADO}</p>
+        </div>
+      ) : (
+        <ol className="mt-4 grid grid-cols-3 gap-x-3 gap-y-3">
+          {FLUJO_DE_ENVIO.map((estado, i) => {
+            const hecho = pasoActual >= 0 && i < pasoActual;
+            const actual = i === pasoActual;
+            return (
+              <li
+                key={estado}
+                aria-current={actual ? "step" : undefined}
+                className="flex items-center gap-2"
+              >
+                <span
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-[11px] font-semibold ${
+                    actual
+                      ? "border-[#8B5A2B] bg-[#8B5A2B] text-white"
+                      : hecho
+                        ? "border-emerald-600 bg-emerald-600 text-white"
+                        : "border-stone-300 bg-white text-stone-400"
+                  }`}
+                >
+                  {hecho ? <Check className="h-3.5 w-3.5" /> : i + 1}
+                </span>
+                <span
+                  className={`text-xs leading-tight ${
+                    actual
+                      ? "font-semibold text-stone-900"
+                      : hecho
+                        ? "text-stone-600"
+                        : "text-stone-400"
+                  }`}
+                >
+                  {SHIPPING_STATUS[estado].label}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+
+      {!cancelado && (
+        <p className="mt-3 text-xs text-stone-500">
+          {shippingStatusMeta(estadoEnvio).hint}
+        </p>
+      )}
+
+      {mostrarAvisoCancelacion && !cancelado && (
+        <div
+          role="alert"
+          className="mt-3 flex items-start gap-2.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-3 text-sm text-amber-950"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-800" />
+          <p className="leading-relaxed">{AVISO_ENVIO_CANCELADO}</p>
+        </div>
+      )}
+
+      {acciones.length > 0 ? (
+        <div className="mt-4 flex flex-col gap-2 border-t border-stone-100 pt-4 sm:flex-row sm:flex-wrap">
+          {acciones.map((destino) => {
+            const meta = ACCIONES_DE_ENVIO[destino];
+            const Icono = meta.icono;
+            return (
+              <button
+                key={destino}
+                type="button"
+                onClick={() => onAccion(destino)}
+                className={`${meta.className} ${
+                  destino === "cancelled" ? "sm:ml-auto" : ""
+                }`}
+              >
+                <Icono className="h-3.5 w-3.5" />
+                {meta.boton}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        estadoEnvio === "delivered" && (
+          <p className="mt-4 border-t border-stone-100 pt-4 text-xs text-stone-400">
+            Envío entregado: es un estado final.
+          </p>
+        )
+      )}
+    </section>
+  );
+}
+
 export default function OrderTable({ rows }: { rows: OrderRow[] }) {
   /* Se guarda el id y no la fila: al cambiar el estado, revalidatePath trae
      `rows` nuevas y el modal abierto se actualiza con ellas. Con una copia de
@@ -389,18 +597,44 @@ export default function OrderTable({ rows }: { rows: OrderRow[] }) {
   const [detailId, setDetailId] = useState<string | null>(null);
   const detail = rows.find((row) => row.id === detailId) ?? null;
   const [accion, setAccion] = useState<AccionDeEstado | null>(null);
+  const [accionEnvio, setAccionEnvio] = useState<AccionDeEnvio | null>(null);
+  const [avisoCanceladoId, setAvisoCanceladoId] = useState<string | null>(null);
 
   const setDetail = (row: OrderRow | null) => {
     setDetailId(row?.id ?? null);
-    /* Una confirmacion a medio abrir no puede reaparecer en otro pedido. */
     setAccion(null);
+    setAccionEnvio(null);
+    setAvisoCanceladoId(null);
   };
 
+  const detailEsEnvio = detail?.deliveryType === "shipping";
+
+  /* En pedidos con envío se separan Pago y Envío: desde Pago solo se gestiona
+     cobro/cancelación, y desde Envío se gestiona pending/in_transit/delivered/cancelled. */
   const accionesDisponibles = detail
-    ? (Object.keys(ACCIONES_DE_ESTADO) as AccionDeEstado[]).filter((destino) =>
-        puedePasarA(detail.status, destino),
+    ? (Object.keys(ACCIONES_DE_ESTADO) as AccionDeEstado[]).filter(
+        (destino) => {
+          if (
+            detailEsEnvio &&
+            (destino === "ready_for_pickup" || destino === "delivered")
+          ) {
+            return false;
+          }
+          return puedePasarA(detail.status, destino);
+        },
       )
     : [];
+
+  const accionesEnvioDisponibles =
+    detail && detailEsEnvio
+      ? (Object.keys(ACCIONES_DE_ENVIO) as AccionDeEnvio[]).filter((destino) =>
+          puedePasarEnvioA(detail.shippingStatus, destino),
+        )
+      : [];
+
+  const waLink = detail?.customerPhone
+    ? whatsappUrl(detail.customerPhone)
+    : null;
 
   const condicionIva = detail?.customerTaxCondition
     ? esCondicionIva(detail.customerTaxCondition)
@@ -446,7 +680,31 @@ export default function OrderTable({ rows }: { rows: OrderRow[] }) {
                         {row.customerEmail}
                       </p>
                     </div>
-                    <StatusBadge status={row.status} />
+                    <div className="flex flex-col items-end gap-1.5">
+                      {row.deliveryType === "shipping" ? (
+                        <>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-400">
+                              Pago
+                            </span>
+                            <StatusBadge status={row.status} />
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-semibold uppercase tracking-wide text-stone-400">
+                              Envío
+                            </span>
+                            <ShippingStatusBadge status={row.shippingStatus} />
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <StatusBadge status={row.status} />
+                          <span className="text-[11px] text-stone-400">
+                            Retiro en sucursal
+                          </span>
+                        </>
+                      )}
+                    </div>
                   </div>
 
                   <div className="mt-3 flex items-end justify-between gap-3">
@@ -517,7 +775,29 @@ export default function OrderTable({ rows }: { rows: OrderRow[] }) {
                       {formatARS(row.totalAmount)}
                     </td>
                     <td className="px-4 py-4">
-                      <StatusBadge status={row.status} />
+                      {row.deliveryType === "shipping" ? (
+                        <div className="flex flex-col items-start gap-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-10 text-[10px] font-semibold uppercase tracking-wide text-stone-400">
+                              Pago
+                            </span>
+                            <StatusBadge status={row.status} />
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="w-10 text-[10px] font-semibold uppercase tracking-wide text-stone-400">
+                              Envío
+                            </span>
+                            <ShippingStatusBadge status={row.shippingStatus} />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-start gap-1">
+                          <StatusBadge status={row.status} />
+                          <span className="text-[11px] text-stone-400">
+                            Retiro en sucursal
+                          </span>
+                        </div>
+                      )}
                     </td>
                     {/* sticky: mantiene el acceso al detalle aunque la tabla
                         tenga que scrollear de costado. */}
@@ -547,7 +827,7 @@ export default function OrderTable({ rows }: { rows: OrderRow[] }) {
         description={detail ? formatDate(detail.createdAt) : undefined}
         size="lg"
         /* Con la confirmacion encima, Escape tiene que cerrar solo esa. */
-        dismissible={accion === null}
+        dismissible={accion === null && accionEnvio === null}
         footer={
           <button
             type="button"
@@ -565,6 +845,15 @@ export default function OrderTable({ rows }: { rows: OrderRow[] }) {
               acciones={accionesDisponibles}
               onAccion={setAccion}
             />
+
+            {detailEsEnvio && (
+              <PanelDeEnvio
+                pedido={detail}
+                acciones={accionesEnvioDisponibles}
+                onAccion={setAccionEnvio}
+                mostrarAvisoCancelacion={avisoCanceladoId === detail.id}
+              />
+            )}
 
             {/* Facturacion: a nombre de quien sale la factura */}
             <section>
@@ -620,39 +909,103 @@ export default function OrderTable({ rows }: { rows: OrderRow[] }) {
               </div>
             </section>
 
-            {/* Retiro: lo que se chequea en el mostrador */}
-            <section>
-              <h3 className="mb-3 text-[11px] font-semibold tracking-wide text-stone-500">
-                Retiro
-              </h3>
-              <div className="rounded-lg border border-stone-200 bg-white p-4">
-                <p className="flex items-center gap-1.5 text-sm font-semibold text-stone-800">
-                  <MapPin className="h-3.5 w-3.5 shrink-0 text-amber-800" />
-                  {nombreSucursal(detail.pickupBranch)}
-                </p>
-                {detail.pickupDni ? (
-                  <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <Dato label="Quién retira">
-                      {detail.pickupFirstName} {detail.pickupLastName}
-                      {retiraElComprador && (
-                        <span className="ml-1.5 text-xs text-stone-400">
-                          (el mismo comprador)
-                        </span>
+            {/* Entrega: envío a domicilio o retiro en sucursal */}
+            {detailEsEnvio ? (
+              <section>
+                <h3 className="mb-3 text-[11px] font-semibold tracking-wide text-stone-500">
+                  Envío a domicilio
+                </h3>
+                <div className="rounded-lg border border-stone-200 bg-white p-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <p className="flex items-center gap-1.5 text-sm font-semibold text-stone-800">
+                      <Truck className="h-4 w-4 shrink-0 text-amber-800" />
+                      {detail.shippingZone ?? "Zona no especificada"}
+                    </p>
+                    <span className="text-sm font-semibold text-stone-900 tabular-nums">
+                      {formatARS(detail.shippingCost)}
+                    </span>
+                  </div>
+
+                  <dl className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <Dato label="Dirección" className="sm:col-span-2">
+                      {detail.shippingAddress ?? (
+                        <span className="text-stone-400">Sin cargar</span>
                       )}
                     </Dato>
-                    <Dato label="DNI">
-                      <span className="font-mono">
-                        {formatDocumento(detail.pickupDni)}
-                      </span>
+                    <Dato label="Piso / Depto">
+                      {detail.shippingFloorApt ?? (
+                        <span className="text-stone-400">—</span>
+                      )}
+                    </Dato>
+                    <Dato label="Franja horaria preferida">
+                      {detail.shippingTimeWindow ?? (
+                        <span className="text-stone-400">—</span>
+                      )}
+                    </Dato>
+                    <Dato label="Referencias" className="sm:col-span-2">
+                      {detail.shippingNotes ?? (
+                        <span className="text-stone-400">—</span>
+                      )}
+                    </Dato>
+                    <Dato
+                      label="Teléfono del cliente"
+                      className="sm:col-span-2 border-t border-stone-100 pt-3"
+                    >
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="inline-flex items-center gap-1.5 text-base font-semibold text-stone-900 tabular-nums">
+                          <Phone className="h-4 w-4 shrink-0 text-amber-800" />
+                          {detail.customerPhone || "—"}
+                        </span>
+                        {waLink && (
+                          <a
+                            href={waLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                            Escribir por WhatsApp
+                          </a>
+                        )}
+                      </div>
                     </Dato>
                   </dl>
-                ) : (
-                  <p className="mt-2 text-xs text-stone-400">
-                    Pedido anterior a la carga de quién retira.
+                </div>
+              </section>
+            ) : (
+              <section>
+                <h3 className="mb-3 text-[11px] font-semibold tracking-wide text-stone-500">
+                  Retiro
+                </h3>
+                <div className="rounded-lg border border-stone-200 bg-white p-4">
+                  <p className="flex items-center gap-1.5 text-sm font-semibold text-stone-800">
+                    <MapPin className="h-3.5 w-3.5 shrink-0 text-amber-800" />
+                    {nombreSucursal(detail.pickupBranch)}
                   </p>
-                )}
-              </div>
-            </section>
+                  {detail.pickupDni ? (
+                    <dl className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Dato label="Quién retira">
+                        {detail.pickupFirstName} {detail.pickupLastName}
+                        {retiraElComprador && (
+                          <span className="ml-1.5 text-xs text-stone-400">
+                            (el mismo comprador)
+                          </span>
+                        )}
+                      </Dato>
+                      <Dato label="DNI">
+                        <span className="font-mono">
+                          {formatDocumento(detail.pickupDni)}
+                        </span>
+                      </Dato>
+                    </dl>
+                  ) : (
+                    <p className="mt-2 text-xs text-stone-400">
+                      Pedido anterior a la carga de quién retira.
+                    </p>
+                  )}
+                </div>
+              </section>
+            )}
 
             {/* Items comprados */}
             <section>
@@ -680,6 +1033,19 @@ export default function OrderTable({ rows }: { rows: OrderRow[] }) {
                     ))}
                   </tbody>
                   <tfoot className="border-t border-stone-200 bg-stone-50">
+                    {detailEsEnvio && detail.shippingCost > 0 && (
+                      <tr className="border-b border-stone-200/70">
+                        <td
+                          colSpan={2}
+                          className="px-4 py-2.5 text-xs font-medium text-stone-500"
+                        >
+                          Envío a domicilio
+                        </td>
+                        <td className="px-4 py-2.5 text-right text-sm text-stone-700 tabular-nums">
+                          {formatARS(detail.shippingCost)}
+                        </td>
+                      </tr>
+                    )}
                     <tr>
                       <td
                         colSpan={2}
@@ -750,6 +1116,57 @@ export default function OrderTable({ rows }: { rows: OrderRow[] }) {
               return result.error;
             } catch {
               return "No se pudo actualizar el pedido. Revisá la sesión y probá de nuevo.";
+            }
+          }}
+        />
+      )}
+
+      {detail && accionEnvio && (
+        <ConfirmDialog
+          open
+          layer="top"
+          onClose={() => setAccionEnvio(null)}
+          title={ACCIONES_DE_ENVIO[accionEnvio].titulo}
+          message={
+            accionEnvio === "cancelled" ? (
+              <>
+                <p>
+                  Se va a marcar el envío como <strong>cancelado</strong>.
+                </p>
+                <p className="mt-2 font-semibold text-amber-900">
+                  El dinero NO se devuelve automáticamente en Mercado Pago.
+                  Recordá escribirle al cliente para coordinar retiro por Homa
+                  Mall o hacer la devolución manual desde tu app de Mercado
+                  Pago.
+                </p>
+              </>
+            ) : accionEnvio === "in_transit" ? (
+              <p>
+                El envío a{" "}
+                <strong>
+                  {detail.shippingZone} — {detail.shippingAddress}
+                </strong>{" "}
+                pasará a <strong>En camino</strong>.
+              </p>
+            ) : (
+              <p>
+                Confirmá que el pedido fue entregado en el domicilio del
+                cliente. Es un estado final de envío.
+              </p>
+            )
+          }
+          confirmLabel={ACCIONES_DE_ENVIO[accionEnvio].confirmar}
+          cancelLabel="Volver"
+          tone={ACCIONES_DE_ENVIO[accionEnvio].tono}
+          onConfirm={async () => {
+            try {
+              const result = await actualizarEstadoEnvio(detail.id, accionEnvio);
+              if (!result.error && accionEnvio === "cancelled") {
+                setAvisoCanceladoId(detail.id);
+              }
+              return result.error;
+            } catch {
+              return "No se pudo actualizar el estado del envío. Revisá la sesión y probá de nuevo.";
             }
           }}
         />

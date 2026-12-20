@@ -47,11 +47,19 @@ export interface DatosMailTransferencia {
   customerName: string;
   /** Suma de las lineas a precio de lista, sin descuento. */
   subtotal: number;
-  /** Lo que se le descuenta por pagar transfiriendo. Positivo. */
+  /** Lo que se le descuenta por pagar transfiriendo (solo productos). Positivo. */
   descuento: number;
-  /** `subtotal - descuento`: el importe exacto que tiene que transferir. */
+  /** Costo de envío a domicilio. 0 si retira en sucursal. */
+  shippingCost?: number;
+  /** `(subtotal - descuento) + shippingCost`: el importe exacto que tiene que transferir. */
   total: number;
+  deliveryType?: string;
   pickupBranch: string | null;
+  shippingZone?: string | null;
+  shippingAddress?: string | null;
+  shippingFloorApt?: string | null;
+  shippingNotes?: string | null;
+  shippingTimeWindow?: string | null;
   items: LineaDeMail[];
 }
 
@@ -61,7 +69,15 @@ const ROTULO_TOTAL = "Total a transferir";
 export function armarMailTransferencia(datos: DatosMailTransferencia) {
   const numero = numeroDePedido(datos.orderId);
   const total = formatearPesos(datos.total);
+  const esEnvio = datos.deliveryType === "shipping";
+  const envio = datos.shippingCost ?? 0;
   const sucursal = nombreSucursal(datos.pickupBranch);
+  const direccionCompleta = [
+    datos.shippingAddress,
+    datos.shippingFloorApt ? `(${datos.shippingFloorApt})` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
   const { comprobante } = BANK_TRANSFER;
   const c = COLORES_MAIL;
 
@@ -71,6 +87,7 @@ export function armarMailTransferencia(datos: DatosMailTransferencia) {
   const desglose = {
     subtotal: datos.subtotal,
     descuento: datos.descuento,
+    envio,
     total: datos.total,
   };
 
@@ -89,8 +106,21 @@ export function armarMailTransferencia(datos: DatosMailTransferencia) {
     "",
     `Poné "${numero}" como referencia de la transferencia y mandanos el comprobante por WhatsApp al ${comprobante.telefono}.`,
     "",
-    `RETIRO: ${sucursal}`,
-    "Te avisamos por mail apenas acreditemos la transferencia, y de nuevo cuando el pedido esté listo para retirar.",
+    ...(esEnvio
+      ? [
+          "ENVÍO A DOMICILIO",
+          ...(datos.shippingZone ? [`  Zona: ${datos.shippingZone}`] : []),
+          ...(direccionCompleta ? [`  Dirección: ${direccionCompleta}`] : []),
+          ...(datos.shippingTimeWindow
+            ? [`  Franja horaria: ${datos.shippingTimeWindow}`]
+            : []),
+          ...(datos.shippingNotes ? [`  Referencias: ${datos.shippingNotes}`] : []),
+          "  Te avisamos por mail apenas acreditemos la transferencia y coordinemos el despacho.",
+        ]
+      : [
+          `RETIRO: ${sucursal}`,
+          "Te avisamos por mail apenas acreditemos la transferencia, y de nuevo cuando el pedido esté listo para retirar.",
+        ]),
     "",
     ...FIRMA_TEXTO,
   ].join("\n");
@@ -110,8 +140,6 @@ export function armarMailTransferencia(datos: DatosMailTransferencia) {
                 <div style="margin-top:28px;">
                   ${bloqueDestacado(
                     "DATOS PARA TRANSFERIR",
-                    /* El alias arriba es lo que se pega en el homebanking; el
-                       titular y el banco son de control. */
                     `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;">
             ${filaDato("Alias", BANK_TRANSFER.alias, true)}
             ${BANK_TRANSFER.cvu ? filaDato("CVU", BANK_TRANSFER.cvu, true) : ""}
@@ -126,10 +154,31 @@ export function armarMailTransferencia(datos: DatosMailTransferencia) {
                   <a href="https://wa.me/${comprobante.whatsapp}" style="color:${c.marca};font-weight:700;">${escaparHtml(comprobante.telefono)}</a>.
                 </p>
 
-                <p style="${parrafo}padding-top:16px;border-top:1px solid ${c.borde};">
+                ${
+                  esEnvio
+                    ? `<p style="${parrafo}padding-top:16px;border-top:1px solid ${c.borde};">
+                  <strong>Envío a domicilio:</strong> ${escaparHtml(
+                    [datos.shippingZone, direccionCompleta]
+                      .filter(Boolean)
+                      .join(" — "),
+                  )}<br />
+                  ${
+                    datos.shippingTimeWindow
+                      ? `<strong>Franja horaria:</strong> ${escaparHtml(datos.shippingTimeWindow)}<br />`
+                      : ""
+                  }
+                  ${
+                    datos.shippingNotes
+                      ? `<strong>Referencias:</strong> ${escaparHtml(datos.shippingNotes)}<br />`
+                      : ""
+                  }
+                  Te avisamos por mail apenas acreditemos la transferencia y coordinemos el despacho.
+                </p>`
+                    : `<p style="${parrafo}padding-top:16px;border-top:1px solid ${c.borde};">
                   <strong>Retirás en:</strong> ${escaparHtml(sucursal)}<br />
                   Te avisamos por mail apenas acreditemos la transferencia, y de nuevo cuando el pedido esté listo para retirar.
-                </p>`,
+                </p>`
+                }`,
   });
 
   return {

@@ -174,20 +174,29 @@ export function retiroDelComprador(
   return "Con el CUIT de una empresa no se puede retirar en persona: indicá quién pasa a buscar el pedido.";
 }
 
+export const DELIVERY_PICKUP = "pickup" as const;
+export const DELIVERY_SHIPPING = "shipping" as const;
+
+export type DeliveryType = typeof DELIVERY_PICKUP | typeof DELIVERY_SHIPPING;
+
+export const esTipoEntrega = (valor: unknown): valor is DeliveryType =>
+  valor === DELIVERY_PICKUP || valor === DELIVERY_SHIPPING;
+
+/** Valor fijo del dropdown para barrios fuera de la lista de cobertura. */
+export const OUT_OF_ZONE_VALUE = "out_of_zone" as const;
+
+/** Topes defensivos compartidos entre el formulario y el servidor. */
+export const MAX_SHIPPING_ADDRESS = 200;
+export const MAX_SHIPPING_FLOOR_APT = 60;
+export const MAX_SHIPPING_NOTES = 300;
+export const MAX_SHIPPING_TIME_WINDOW = 120;
+
 /**
  * Datos del comprador que carga el formulario del checkout.
  *
  * Los tipos quedan opcionales porque lo que llega por la red no se da por
  * bueno: el formulario exige todo y el servidor lo vuelve a validar en
- * `parsearCliente` con las mismas reglas de este modulo.
- *
- * Son dos personas distintas: quien factura (`name`, `taxId`,
- * `taxCondition`, contacto) y quien retira (`pickup*`). Si retira el mismo
- * comprador, el formulario completa los `pickup*` con `retiroDelComprador`.
- *
- * No hay direccion de entrega: la tienda no despacha a domicilio, el cliente
- * elige en que sucursal retira (`pickupBranch`). `billingAddress` es solo el
- * domicilio que sale en la factura.
+ * `parsearCliente` / `resolverEntrega` con las mismas reglas de este modulo.
  */
 export interface CheckoutCustomer {
   /** Nombre y apellido, o razon social: como sale en la factura. */
@@ -199,17 +208,21 @@ export interface CheckoutCustomer {
   taxCondition?: TaxCondition;
   /** Domicilio de facturacion, texto libre ("Av. Colon 123, Cordoba"). */
   billingAddress?: string;
+  /** Modalidad de entrega elegida por el comprador. */
+  deliveryType?: DeliveryType;
+  /* Retiro en sucursal (obligatorios solo cuando deliveryType === "pickup") */
   pickupFirstName?: string;
   pickupLastName?: string;
   /** DNI de quien retira: lo presenta en la sucursal. */
   pickupDni?: string;
-  /**
-   * Id de la sucursal de retiro (ver PICKUP_BRANCHES en lib/branches).
-   *
-   * El formulario lo exige, pero el tipo lo deja opcional porque el servidor
-   * lo revalida igual: lo que llega por la red no se da por bueno.
-   */
+  /** Id de la sucursal de retiro habilitada (PICKUP_ENABLED_BRANCHES). */
   pickupBranch?: string;
+  /* Envío a domicilio (cuando deliveryType === "shipping") */
+  shippingZone?: string;
+  shippingAddress?: string;
+  shippingFloorApt?: string;
+  shippingNotes?: string;
+  shippingTimeWindow?: string;
 }
 
 export interface CheckoutRequestBody {

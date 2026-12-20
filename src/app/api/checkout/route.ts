@@ -32,6 +32,7 @@ import {
   ERROR_DEMASIADOS_PEDIDOS,
   parsearCliente,
   parsearLineas,
+  resolverEntrega,
   resolverLineas,
   superaLimiteDePedidos,
   totalEnCentavos,
@@ -39,7 +40,6 @@ import {
 } from "@/app/lib/checkoutServer";
 import { ESTADO_CANCELADO, ESTADO_PENDIENTE } from "@/app/lib/orders";
 import { METODO_MERCADOPAGO } from "@/app/lib/paymentConfig";
-import { nombreSucursal } from "@/app/lib/branches";
 import { ipDelCliente } from "@/app/lib/rateLimit";
 
 /* Usa el access token y escribe en la base: nunca puede quedar cacheado. */
@@ -81,28 +81,25 @@ export async function POST(request: Request) {
     return error("No pudimos validar tu carrito. Intentá de nuevo.", 500);
   }
 
-  /* Sin descuento, a proposito: el DESCUENTO_TRANSFERENCIA% es solo del flujo
-     de transferencia (checkout/actions.ts), que es donde la tienda se ahorra
-     la comision de la pasarela. Aca el total es el subtotal, y tiene que
-     coincidir con la suma de los `unit_price` que se le mandan a Mercado Pago
-     mas abajo: si se descontara el total sin tocar las lineas, MP rechaza la
-     preferencia por inconsistente. */
-  const totalCents = totalEnCentavos(lineas);
-
   /* ---------- 3. Orden en estado pendiente ---------- */
   const cliente = parsearCliente(payload);
 
-  /* Facturacion y retiro: el formulario ya los exige, esto cubre el POST
-     directo. */
+  /* Facturación y datos síncronos de retiro/envío. */
   if (cliente.error) {
     return error(cliente.error, 400);
   }
 
-  /* La sucursal es obligatoria: sin ella el pedido queda sin saber donde se
-     entrega. El formulario ya la exige; esto cubre el POST directo. */
-  if (!cliente.sucursal) {
-    return error("Elegí la sucursal donde vas a retirar el pedido.", 400);
+  /* Verifica sucursal habilitada (pickup) o zona activa + costo real (shipping). */
+  const entrega = await resolverEntrega(cliente);
+
+  if (!entrega.ok) {
+    return error(entrega.error, 400);
   }
+
+  /* Sin descuento (el 10% es solo por transferencia). El envío se lee de DB
+     en resolverEntrega y se suma al total tanto en Order como en MP. */
+  const subtotalCents = totalEnCentavos(lineas);
+  const totalCents = subtotalCents + entrega.shippingCostCents;
 
   /* Recien aca, con todo validado: un formulario mal cargado no gasta
      intentos, solo los pedidos que de verdad se iban a crear. */
@@ -121,6 +118,7 @@ export async function POST(request: Request) {
     orden = await prisma.order.create({
       data: {
         ...cliente.orden,
+        ...entrega.shippingData,
         status: ESTADO_PENDIENTE,
         paymentMethod: METODO_MERCADOPAGO,
         /* Decimal se pasa como string para no meter un float en el medio. */
@@ -139,7 +137,7 @@ export async function POST(request: Request) {
             status: ESTADO_PENDIENTE,
             notes:
               "Pedido creado desde el checkout con Mercado Pago, esperando el pago. " +
-              `Retira en: ${nombreSucursal(cliente.orden.pickupBranch)}.`,
+              entrega.notaLog,
           },
         },
       },
@@ -161,15 +159,33 @@ export async function POST(request: Request) {
 
     const respuesta = await preference.create({
       body: {
-        items: lineas.map((linea) => ({
-          id: linea.productId,
-          title: linea.title,
-          description: linea.description ?? undefined,
-          picture_url: linea.pictureUrl ?? undefined,
-          quantity: linea.quantity,
-          unit_price: linea.unitPriceCents / 100,
-          currency_id: "ARS",
-        })),
+        items: [
+          ...lineas.map((linea) => ({
+            id: linea.productId,
+            title: linea.title,
+            description: linea.description ?? undefined,
+            picture_url: linea.pictureUrl ?? undefined,
+            quantity: linea.quantity,
+            unit_price: linea.unitPriceCents / 100,
+            currency_id: "ARS",
+          })),
+          /* El costo de envío va como línea explícita para que la suma de items
+             coincida exactamente con Order.totalAmount y con el control de monto
+             del webhook. */
+          ...(entrega.shippingCostCents > 0
+            ? [
+                {
+                  id: "shipping",
+                  title: entrega.shippingZoneName
+                    ? `Envío a domicilio (${entrega.shippingZoneName})`
+                    : "Envío a domicilio",
+                  quantity: 1,
+                  unit_price: entrega.shippingCostCents / 100,
+                  currency_id: "ARS",
+                },
+              ]
+            : []),
+        ],
         /* Solo se manda si el formulario cargo algo: un payer con campos
            vacios es peor que no mandarlo. */
         ...(Object.keys(cliente.payer).length > 0

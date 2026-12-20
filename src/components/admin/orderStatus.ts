@@ -105,3 +105,71 @@ export function statusMeta(status: string) {
     }
   );
 }
+
+/**
+ * Estados logísticos de un envío a domicilio (campo `Order.shippingStatus`).
+ * Van separados del `status` de pago.
+ */
+export const SHIPPING_STATUS = {
+  pending: {
+    label: "Pendiente",
+    className: "bg-amber-50 text-amber-800 border-amber-200",
+    hint: "Pendiente de despacho al domicilio.",
+  },
+  in_transit: {
+    label: "En camino",
+    className: "bg-sky-50 text-sky-800 border-sky-200",
+    hint: "El pedido salió hacia el domicilio del cliente.",
+  },
+  delivered: {
+    label: "Entregado",
+    className: "bg-stone-800 text-stone-50 border-stone-800",
+    hint: "Entregado en el domicilio.",
+  },
+  cancelled: {
+    label: "Cancelado",
+    className: "bg-red-50 text-red-700 border-red-200",
+    hint: "Envío cancelado. Revisar reembolso o retiro por Homa Mall.",
+  },
+} as const;
+
+export type ShippingStatus = keyof typeof SHIPPING_STATUS;
+
+export const FLUJO_DE_ENVIO: readonly ShippingStatus[] = [
+  "pending",
+  "in_transit",
+  "delivered",
+];
+
+/** Transiciones manuales permitidas para el estado de envío. */
+export const TRANSICIONES_ENVIO: Partial<
+  Record<ShippingStatus, readonly ShippingStatus[]>
+> = {
+  in_transit: ["pending"],
+  delivered: ["in_transit"],
+  cancelled: ["pending", "in_transit"],
+};
+
+export function puedePasarEnvioA(
+  actual: string | null | undefined,
+  destino: string,
+): boolean {
+  if (!Object.prototype.hasOwnProperty.call(TRANSICIONES_ENVIO, destino)) {
+    return false;
+  }
+  const normalizado = actual?.trim() || "pending";
+  const desde: readonly string[] =
+    TRANSICIONES_ENVIO[destino as ShippingStatus] ?? [];
+  return desde.includes(normalizado);
+}
+
+export function shippingStatusMeta(status: string | null | undefined) {
+  const clave = status?.trim() || "pending";
+  return (
+    SHIPPING_STATUS[clave as ShippingStatus] ?? {
+      label: clave,
+      className: "bg-stone-100 text-stone-600 border-stone-200",
+      hint: "Estado de envío no reconocido.",
+    }
+  );
+}

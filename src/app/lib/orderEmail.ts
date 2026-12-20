@@ -110,13 +110,15 @@ export const lineasDelDetalle = (
       )}`,
   );
 
-/** Subtotal, descuento y total de un pedido, en pesos. */
+/** Subtotal, descuento, envío y total de un pedido, en pesos. */
 export interface DesgloseDeMail {
   /** Suma de las lineas a precio de lista, sin descuento. */
   subtotal: number;
-  /** Lo descontado. Positivo, o 0 si no hubo descuento. */
+  /** Lo descontado sobre productos. Positivo, o 0 si no hubo descuento. */
   descuento: number;
-  /** `subtotal - descuento`: lo que el comprador paga. */
+  /** Costo de envío a domicilio. 0 si retira en sucursal. */
+  envio?: number;
+  /** `(subtotal - descuento) + envio`: lo que el comprador paga. */
   total: number;
 }
 
@@ -126,29 +128,26 @@ const redondearPesos = (monto: number): number => Math.round(monto * 100) / 100;
 /**
  * Rearma el desglose de un pedido ya guardado.
  *
- * La base guarda un solo importe (`totalAmount`, con el descuento ya
- * aplicado), asi que el subtotal se recalcula sumando las lineas a su precio
- * de compra y el descuento es la diferencia. Es lo que permite que los tres
- * mails muestren el mismo bloque de detalle, aunque solo el primero reciba el
- * desglose armado desde el checkout.
- *
- * El descuento sale de los importes reales del pedido y no de la constante de
- * hoy: si manana cambia el porcentaje, un mail de un pedido viejo sigue
- * mostrando lo que efectivamente se le descontó.
+ * El descuento por transferencia aplica solo sobre productos, nunca sobre
+ * el costo de envío: `totalProductos = total - envio`.
  */
 export function desgloseDelPedido(
   items: ReadonlyArray<LineaDeMail>,
   total: number,
+  shippingCost = 0,
 ): DesgloseDeMail {
   const subtotal = redondearPesos(
     items.reduce((suma, item) => suma + item.priceAtPurchase * item.quantity, 0),
   );
+  const envio = Math.max(0, redondearPesos(shippingCost));
+  const totalProductos = redondearPesos(total - envio);
 
   return {
     subtotal,
-    /* Nunca negativo: un total mayor que el subtotal (un pedido raro, un
-       ajuste a mano) no tiene que imprimir un "descuento" al reves. */
-    descuento: Math.max(0, redondearPesos(subtotal - total)),
+    /* Nunca negativo: un total mayor que el subtotal no tiene que imprimir
+       un "descuento" al revés. */
+    descuento: Math.max(0, redondearPesos(subtotal - totalProductos)),
+    envio,
     total,
   };
 }

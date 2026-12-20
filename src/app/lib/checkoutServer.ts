@@ -5,23 +5,40 @@
  *
  * Viven aca y no dentro de un endpoint porque hay dos caminos de compra
  * (Mercado Pago y transferencia) y los dos tienen que cobrar igual: del body
- * se leen `productId` y `quantity`, y el precio se relee con Prisma. Si cada
- * flujo tuviera su propia copia, alcanzaria con tocar uno para que por el
- * otro se pueda comprar una silla de montar a $1.
+ * se leen `productId` y `quantity`, el precio se relee con Prisma y el costo
+ * de envío sale siempre de `StoreSettings`.
  */
 import { prisma } from "@/app/lib/prisma";
 import {
+  DELIVERY_PICKUP,
+  DELIVERY_SHIPPING,
   MAX_ITEMS_CHECKOUT,
+  MAX_SHIPPING_ADDRESS,
+  MAX_SHIPPING_FLOOR_APT,
+  MAX_SHIPPING_NOTES,
+  MAX_SHIPPING_TIME_WINDOW,
+  OUT_OF_ZONE_VALUE,
   errorDocumentoFacturacion,
   esCondicionIva,
   esDni,
   esEmail,
   esTelefono,
+  esTipoEntrega,
   normalizarDocumento,
   type CheckoutLine,
+  type DeliveryType,
 } from "@/app/lib/checkout";
 import { CLIENTE_SIN_IDENTIFICAR } from "@/app/lib/orders";
-import { buscarSucursal, type PickupBranch } from "@/app/lib/branches";
+import {
+  buscarSucursalHabilitada,
+  nombreSucursal,
+  type PickupBranch,
+} from "@/app/lib/branches";
+import {
+  getStoreShippingCost,
+  validateShippingZone,
+} from "@/app/lib/shipping";
+import { formatearPesos } from "@/app/lib/orderEmail";
 import { superaLimite } from "@/app/lib/rateLimit";
 import { contarUnidades } from "@/app/lib/plural";
 
@@ -36,12 +53,7 @@ export interface LineaResuelta {
   description: string | null;
   pictureUrl: string | null;
   quantity: number;
-  /**
-   * Precio unitario en centavos.
-   *
-   * La plata se suma en enteros: con floats, el total puede terminar a un
-   * centavo de la suma de las lineas y MP rechaza la preferencia.
-   */
+  /** Precio unitario en centavos. */
   unitPriceCents: number;
 }
 
@@ -66,9 +78,6 @@ export function parsearLineas(payload: unknown): LineaPedida[] | string {
     return `No se aceptan mas de ${MAX_ITEMS_CHECKOUT} items por compra.`;
   }
 
-  /* Agrupado por id: si el carrito manda el mismo producto en dos lineas,
-     findMany lo devuelve una sola vez y el control de stock se haria contra
-     la cantidad equivocada. */
   const porProducto = new Map<string, number>();
 
   for (const crudo of items as Array<Record<string, unknown>>) {
@@ -103,15 +112,9 @@ const texto = (valor: unknown) =>
 /** Tope de largo para los textos libres: nombres y razones sociales. */
 const MAX_TEXTO = 120;
 
-/** Tope para el domicilio: calle, numero, piso, localidad y provincia. */
+/** Tope para el domicilio de facturación: calle, número, piso, localidad y provincia. */
 const MAX_DOMICILIO = 200;
 
-/**
- * Revisa lo que el formulario exige de facturacion y de retiro.
- *
- * Son las mismas reglas que corre el checkout en el navegador (vienen de
- * lib/checkout), repetidas aca porque un POST directo se saltea el formulario.
- */
 function errorDatosCliente(datos: {
   nombre: string | null;
   email: string | null;
@@ -119,14 +122,18 @@ function errorDatosCliente(datos: {
   documento: string | null;
   condicion: unknown;
   domicilio: string | null;
+  deliveryType: DeliveryType | null;
   retiroNombre: string | null;
   retiroApellido: string | null;
   retiroDni: string | null;
+  shippingZoneRaw: string | null;
+  shippingAddress: string | null;
+  shippingFloorApt: string | null;
+  shippingNotes: string | null;
+  shippingTimeWindow: string | null;
 }): string | null {
   if (!datos.nombre) return "Ingresá el nombre y apellido o la razón social.";
   if (!datos.email) return "Ingresá tu email.";
-  /* Una sola direccion: a este mail le escribe la casilla de la tienda, y
-     una lista separada por comas la convertiria en un relay de spam. */
   if (!esEmail(datos.email)) {
     return "Revisá el email: no parece una dirección válida.";
   }
@@ -150,33 +157,74 @@ function errorDatosCliente(datos: {
     return `El domicilio no puede superar los ${MAX_DOMICILIO} caracteres.`;
   }
 
-  if (!datos.retiroNombre || !datos.retiroApellido) {
-    return "Indicá el nombre y apellido de quién retira el pedido.";
-  }
-
-  if (!esDni(normalizarDocumento(datos.retiroDni ?? "") ?? "")) {
-    return "Revisá el DNI de quién retira: tiene 7 u 8 números.";
-  }
-
-  const largos = [datos.nombre, datos.retiroNombre, datos.retiroApellido];
-  if (largos.some((valor) => valor.length > MAX_TEXTO)) {
+  if (datos.nombre.length > MAX_TEXTO) {
     return `Los nombres no pueden superar los ${MAX_TEXTO} caracteres.`;
+  }
+
+  if (!datos.deliveryType) {
+    return "Elegí si retirás en sucursal o si te enviamos el pedido a domicilio.";
+  }
+
+  if (datos.deliveryType === DELIVERY_PICKUP) {
+    if (!datos.retiroNombre || !datos.retiroApellido) {
+      return "Indicá el nombre y apellido de quién retira el pedido.";
+    }
+
+    if (!esDni(normalizarDocumento(datos.retiroDni ?? "") ?? "")) {
+      return "Revisá el DNI de quién retira: tiene 7 u 8 números.";
+    }
+
+    if (
+      datos.retiroNombre.length > MAX_TEXTO ||
+      datos.retiroApellido.length > MAX_TEXTO
+    ) {
+      return `Los nombres no pueden superar los ${MAX_TEXTO} caracteres.`;
+    }
+  } else {
+    if (!datos.shippingZoneRaw) {
+      return "Elegí la zona de envío.";
+    }
+
+    if (datos.shippingZoneRaw === OUT_OF_ZONE_VALUE) {
+      return "Por el momento no llegamos a esa zona. Elegí retiro por Homa Mall o escribinos por WhatsApp.";
+    }
+
+    if (!datos.shippingAddress) {
+      return "Ingresá la dirección de entrega (calle y altura).";
+    }
+
+    if (datos.shippingAddress.length > MAX_SHIPPING_ADDRESS) {
+      return `La dirección de envío no puede superar los ${MAX_SHIPPING_ADDRESS} caracteres.`;
+    }
+
+    if (
+      datos.shippingFloorApt &&
+      datos.shippingFloorApt.length > MAX_SHIPPING_FLOOR_APT
+    ) {
+      return `Piso / Depto no puede superar los ${MAX_SHIPPING_FLOOR_APT} caracteres.`;
+    }
+
+    if (datos.shippingNotes && datos.shippingNotes.length > MAX_SHIPPING_NOTES) {
+      return `Las referencias no pueden superar los ${MAX_SHIPPING_NOTES} caracteres.`;
+    }
+
+    if (
+      datos.shippingTimeWindow &&
+      datos.shippingTimeWindow.length > MAX_SHIPPING_TIME_WINDOW
+    ) {
+      return `La franja horaria no puede superar los ${MAX_SHIPPING_TIME_WINDOW} caracteres.`;
+    }
   }
 
   return null;
 }
 
 /**
- * Toma los datos del comprador del body y los reparte en tres destinos.
+ * Toma los datos del comprador del body, valida facturación y los campos
+ * síncronos de retiro/envío, y prepara la carga para Order y MP payer.
  *
- * Lo que manda el formulario no se cobra ni decide plata: es texto de
- * contacto, facturacion y retiro. Igual se recorta, se descarta lo vacio y se
- * valida con las reglas de lib/checkout, porque de aca sale la factura y a
- * quien se le entrega la mercaderia en el mostrador. Si algo no cierra,
- * `error` trae el motivo y quien llama no tiene que crear la orden.
- *
- * La sucursal va aparte: se valida contra PICKUP_BRANCHES y queda en
- * `sucursal`, que cada flujo revisa con su propio mensaje.
+ * La verificación en base de `shippingZone` y la lectura de `shippingCost`
+ * se hacen aparte en `resolverEntrega()` porque son asíncronas.
  */
 export function parsearCliente(payload: unknown) {
   const { customer } = (payload ?? {}) as { customer?: Record<string, unknown> };
@@ -187,10 +235,27 @@ export function parsearCliente(payload: unknown) {
   const documento = texto(customer?.taxId);
   const condicion = customer?.taxCondition;
   const domicilio = texto(customer?.billingAddress);
-  const retiroNombre = texto(customer?.pickupFirstName);
-  const retiroApellido = texto(customer?.pickupLastName);
-  const retiroDni = texto(customer?.pickupDni);
-  const sucursal = buscarSucursal(texto(customer?.pickupBranch));
+
+  const rawDelivery = customer?.deliveryType;
+  const deliveryType: DeliveryType | null = esTipoEntrega(rawDelivery)
+    ? rawDelivery
+    : null;
+
+  const esRetiro = deliveryType === DELIVERY_PICKUP;
+  const esEnvio = deliveryType === DELIVERY_SHIPPING;
+
+  const retiroNombre = esRetiro ? texto(customer?.pickupFirstName) : null;
+  const retiroApellido = esRetiro ? texto(customer?.pickupLastName) : null;
+  const retiroDni = esRetiro ? texto(customer?.pickupDni) : null;
+  const sucursal = esRetiro
+    ? buscarSucursalHabilitada(texto(customer?.pickupBranch))
+    : null;
+
+  const shippingZoneRaw = esEnvio ? texto(customer?.shippingZone) : null;
+  const shippingAddress = esEnvio ? texto(customer?.shippingAddress) : null;
+  const shippingFloorApt = esEnvio ? texto(customer?.shippingFloorApt) : null;
+  const shippingNotes = esEnvio ? texto(customer?.shippingNotes) : null;
+  const shippingTimeWindow = esEnvio ? texto(customer?.shippingTimeWindow) : null;
 
   const error = errorDatosCliente({
     nombre: nombreCompleto,
@@ -199,26 +264,31 @@ export function parsearCliente(payload: unknown) {
     documento,
     condicion,
     domicilio,
+    deliveryType,
     retiroNombre,
     retiroApellido,
     retiroDni,
+    shippingZoneRaw,
+    shippingAddress,
+    shippingFloorApt,
+    shippingNotes,
+    shippingTimeWindow,
   });
 
-  /* Solo digitos: "20-12.345.678-6" y "20123456786" son el mismo CUIT, y el
-     panel y MP los esperan limpios. */
   const taxId = documento ? normalizarDocumento(documento) : null;
   const pickupDni = retiroDni ? normalizarDocumento(retiroDni) : null;
 
-  /* MP pide nombre y apellido por separado; el formulario manda uno solo. El
-     primer token es el nombre y el resto el apellido, que para "Juan Carlos
-     Perez" da "Juan" + "Carlos Perez": imperfecto pero nunca vacio. */
   const [primerNombre, ...resto] = (nombreCompleto ?? "").split(/\s+/);
   const apellido = resto.join(" ");
 
   return {
-    /** Motivo por el que no se puede crear el pedido, o null si esta todo. */
     error,
-    /* Lo que guarda la tabla Order. */
+    deliveryType,
+    shippingZoneRaw,
+    shippingAddress,
+    shippingFloorApt,
+    shippingNotes,
+    shippingTimeWindow,
     orden: {
       customerName: nombreCompleto ?? CLIENTE_SIN_IDENTIFICAR.customerName,
       customerEmail: email ?? CLIENTE_SIN_IDENTIFICAR.customerEmail,
@@ -231,9 +301,6 @@ export function parsearCliente(payload: unknown) {
       pickupDni,
       pickupBranch: sucursal?.id ?? null,
     },
-    /* Lo que se le adelanta a Mercado Pago: le evita al comprador volver a
-       tipear todo y le da material al antifraude, que con el pagador vacio
-       rechaza mas seguido. Sin address: no hay envio que declarar. */
     payer: {
       ...(primerNombre ? { name: primerNombre } : {}),
       ...(apellido ? { surname: apellido } : {}),
@@ -248,17 +315,133 @@ export function parsearCliente(payload: unknown) {
           }
         : {}),
     },
-    /** La sucursal elegida, ya validada, o null si no vino ninguna valida. */
     sucursal: sucursal as PickupBranch | null,
+  };
+}
+
+export type EntregaResuelta =
+  | {
+      ok: true;
+      deliveryType: DeliveryType;
+      pickupBranch: string | null;
+      shippingCostCents: number;
+      shippingZoneName: string | null;
+      shippingData: {
+        deliveryType: DeliveryType;
+        shippingZone: string | null;
+        shippingAddress: string | null;
+        shippingFloorApt: string | null;
+        shippingNotes: string | null;
+        shippingTimeWindow: string | null;
+        shippingCost: string;
+        shippingStatus: string | null;
+      };
+      notaLog: string;
+    }
+  | { ok: false; error: string };
+
+/**
+ * Resuelve y valida en base la modalidad de entrega elegida por el cliente.
+ *
+ * - Para retiro: exige una sucursal con `retiroHabilitado === true`.
+ * - Para envío: exige que la zona exista y esté activa en `ShippingZone` y
+ *   toma el costo directamente de `StoreSettings` (nunca del cliente).
+ */
+export async function resolverEntrega(
+  cliente: ReturnType<typeof parsearCliente>,
+): Promise<EntregaResuelta> {
+  if (cliente.deliveryType === DELIVERY_PICKUP) {
+    if (!cliente.sucursal) {
+      return {
+        ok: false,
+        error: "Elegí una sucursal habilitada para retirar tu pedido.",
+      };
+    }
+
+    return {
+      ok: true,
+      deliveryType: DELIVERY_PICKUP,
+      pickupBranch: cliente.sucursal.id,
+      shippingCostCents: 0,
+      shippingZoneName: null,
+      shippingData: {
+        deliveryType: DELIVERY_PICKUP,
+        shippingZone: null,
+        shippingAddress: null,
+        shippingFloorApt: null,
+        shippingNotes: null,
+        shippingTimeWindow: null,
+        shippingCost: "0.00",
+        shippingStatus: null,
+      },
+      notaLog: `Retira en: ${nombreSucursal(cliente.sucursal.id)}.`,
+    };
+  }
+
+  if (cliente.deliveryType === DELIVERY_SHIPPING) {
+    if (
+      !cliente.shippingZoneRaw ||
+      cliente.shippingZoneRaw === OUT_OF_ZONE_VALUE
+    ) {
+      return {
+        ok: false,
+        error:
+          "Por el momento no llegamos a esa zona. Elegí retiro por Homa Mall o escribinos por WhatsApp.",
+      };
+    }
+
+    const [zona, shippingCost] = await Promise.all([
+      validateShippingZone(cliente.shippingZoneRaw),
+      getStoreShippingCost(),
+    ]);
+
+    if (!zona) {
+      return {
+        ok: false,
+        error:
+          "La zona de envío elegida no está disponible. Elegí una zona habilitada o retiro por Homa Mall.",
+      };
+    }
+
+    const shippingCostCents = Math.round(shippingCost * 100);
+    const direccionCompleta = [
+      cliente.shippingAddress,
+      cliente.shippingFloorApt ? `(${cliente.shippingFloorApt})` : null,
+    ]
+      .filter(Boolean)
+      .join(" ");
+
+    return {
+      ok: true,
+      deliveryType: DELIVERY_SHIPPING,
+      pickupBranch: null,
+      shippingCostCents,
+      shippingZoneName: zona.name,
+      shippingData: {
+        deliveryType: DELIVERY_SHIPPING,
+        shippingZone: zona.name,
+        shippingAddress: cliente.shippingAddress,
+        shippingFloorApt: cliente.shippingFloorApt,
+        shippingNotes: cliente.shippingNotes,
+        shippingTimeWindow: cliente.shippingTimeWindow,
+        shippingCost: (shippingCostCents / 100).toFixed(2),
+        shippingStatus: "pending",
+      },
+      notaLog:
+        `Envío a domicilio — Zona: ${zona.name}. ` +
+        `Dirección: ${direccionCompleta}. ` +
+        `Costo de envío: ${formatearPesos(shippingCostCents / 100)}.`,
+    };
+  }
+
+  return {
+    ok: false,
+    error: "Elegí si retirás en sucursal o si te enviamos el pedido a domicilio.",
   };
 }
 
 /**
  * Cruza lo pedido con la base y arma las lineas a cobrar.
- *
- * Devuelve un string si algo no cierra: producto inexistente, dado de baja o
- * sin stock suficiente. Todos esos casos son 400, no 500: lo que llego es
- * invalido, el servidor esta sano.
  */
 export async function resolverLineas(
   pedidas: LineaPedida[],
@@ -266,8 +449,6 @@ export async function resolverLineas(
   const productos = await prisma.product.findMany({
     where: {
       id: { in: pedidas.map((linea) => linea.productId) },
-      /* Un producto despublicado no se puede vender aunque siga en un carrito
-         viejo guardado en el localStorage. */
       isActive: true,
     },
     select: {
@@ -296,11 +477,9 @@ export async function resolverLineas(
         : `${producto.stock === 1 ? "Solo queda" : "Solo quedan"} ${contarUnidades(producto.stock)} de "${producto.title}".`;
     }
 
-    /* price es Decimal(10,2): pasarlo a centavos es exacto. */
     const unitPriceCents = Math.round(Number(producto.price) * 100);
 
     if (!Number.isFinite(unitPriceCents) || unitPriceCents <= 0) {
-      /* Dato corrupto en la base, no culpa del cliente: que no se cobre $0. */
       console.error("[checkout] producto con precio invalido", {
         productId: producto.id,
         price: producto.price,
@@ -312,7 +491,6 @@ export async function resolverLineas(
       productId: producto.id,
       title: producto.title,
       description: producto.category?.name ?? null,
-      /* La portada es la primera imagen (ver el comentario del schema). */
       pictureUrl: producto.images[0] ?? null,
       quantity: linea.quantity,
       unitPriceCents,
@@ -328,15 +506,6 @@ export const ERROR_DEMASIADOS_PEDIDOS =
 
 /**
  * Si hay que frenar la creacion de un pedido por exceso de intentos.
- *
- * Cada pedido escribe en la base y, por transferencia, manda un mail desde la
- * casilla de la tienda al email que escribio el comprador. Sin tope, un bot
- * llena el panel de pedidos falsos o usa la casilla para mandar spam hasta
- * que Gmail la suspenda. Los topes dejan de sobra lugar a una persona que se
- * equivoca y reintenta:
- *  - por IP: 10 pedidos cada 15 minutos;
- *  - por email: 5 pedidos por hora, para que nadie pueda llenarle la bandeja
- *    a un tercero con avisos de la tienda.
  */
 export async function superaLimiteDePedidos(
   ip: string,
@@ -349,6 +518,6 @@ export async function superaLimiteDePedidos(
     : false;
 }
 
-/** Total del pedido en centavos. */
+/** Total de los productos del pedido en centavos (sin envío). */
 export const totalEnCentavos = (lineas: LineaResuelta[]): number =>
   lineas.reduce((total, linea) => total + linea.unitPriceCents * linea.quantity, 0);
